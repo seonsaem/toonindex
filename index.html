@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#111113" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>TOONINDEX</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+  <script src="https://unpkg.com/@phosphor-icons/web"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="mobile-app-shell">
+    <!-- 상단 앱 바 -->
+    <header class="app-header">
+      <a href="#explore" class="brand-wordmark" id="brandLogoBtn">
+        <svg class="brand-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="3" width="8" height="18" stroke="currentColor" stroke-width="2.4"/>
+          <rect x="14" y="3" width="8" height="18" fill="currentColor"/>
+        </svg>
+        <span>TOONINDEX</span>
+      </a>
+
+      <div class="header-right">
+        <span class="result-status" id="activeFiltersSummary">10편</span>
+        <button type="button" class="theme-toggle-btn" id="themeToggleBtn" aria-label="테마 전환">
+          <i class="ph ph-sun" id="themeIcon"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- 메인 콘텐츠 영역 -->
+    <main class="app-main">
+      <!-- VIEW 1: 탐색 -->
+      <section id="tab-explore" class="view-section active">
+        <div class="sticky-filter-zone">
+          <!-- 검색 + 정렬 -->
+          <div class="search-row">
+            <div class="search-box">
+              <i class="ph ph-magnifying-glass search-icon"></i>
+              <input
+                type="search"
+                id="searchInput"
+                class="search-input"
+                placeholder="작품명, 작가, 태그 검색"
+              />
+              <button id="clearSearchBtn" class="text-reset-btn hidden" type="button">지우기</button>
+            </div>
+
+            <select id="sortSelect" class="clean-select" aria-label="정렬 기준">
+              <option value="popular">인기순</option>
+              <option value="rating">평점순</option>
+              <option value="reviews">리뷰순</option>
+              <option value="episode">회차순</option>
+            </select>
+          </div>
+
+          <!-- 플랫폼 가로 스크롤 탭 -->
+          <div class="h-scroll-row" id="platformFilterGroup" role="tablist">
+            <button type="button" class="platform-tab active" data-platform="ALL">전체</button>
+            <button type="button" class="platform-tab" data-platform="NAVER">네이버웹툰</button>
+            <button type="button" class="platform-tab" data-platform="KAKAO_PAGE">카카오페이지</button>
+            <button type="button" class="platform-tab" data-platform="KAKAO_WEBTOON">카카오웹툰</button>
+            <button type="button" class="platform-tab" data-platform="RIDI">리디</button>
+            <button type="button" class="platform-tab" data-platform="LEZHIN">레진</button>
+            <label class="multi-chip-toggle">
+              <input type="checkbox" id="multiPlatformOnlyToggle" />
+              <span>동시연재만</span>
+            </label>
+          </div>
+
+          <!-- 요일 9분할 바 -->
+          <div class="day-grid-bar" id="dayFilterGroup">
+            <button type="button" class="day-tab active" data-day="ALL">전체</button>
+            <button type="button" class="day-tab" data-day="MON">월</button>
+            <button type="button" class="day-tab" data-day="TUE">화</button>
+            <button type="button" class="day-tab" data-day="WED">수</button>
+            <button type="button" class="day-tab" data-day="THU">목</button>
+            <button type="button" class="day-tab" data-day="FRI">금</button>
+            <button type="button" class="day-tab" data-day="SAT">토</button>
+            <button type="button" class="day-tab" data-day="SUN">일</button>
+            <button type="button" class="day-tab" data-day="COMPLETED">완결</button>
+          </div>
+
+          <!-- 연령등급(일반 / 19+ 성인) & 안심 블러 & 표준 태그 분류 바 -->
+          <div class="age-category-bar">
+            <div class="age-segment-group" id="ageFilterGroup" role="tablist" aria-label="연령등급 필터">
+              <button type="button" class="age-tab active" data-age="ALL">연령 전체</button>
+              <button type="button" class="age-tab" data-age="GENERAL">일반</button>
+              <button type="button" class="age-tab age-tab-adult" data-age="ADULT" id="adultCountTab">19+ 성인</button>
+            </div>
+            <div class="h-scroll-row" id="tagCategoryGroup" style="gap: 4px; flex: 1;">
+              <button type="button" class="cat-mini-tab active" data-tag-cat="ALL">표준태그 전체</button>
+              <button type="button" class="cat-mini-tab" data-tag-cat="장르">장르</button>
+              <button type="button" class="cat-mini-tab" data-tag-cat="클리셰">클리셰</button>
+              <button type="button" class="cat-mini-tab" data-tag-cat="분위기">분위기</button>
+            </div>
+            <button type="button" class="blur-safe-btn active" id="adultBlurToggleBtn" title="19세 이용가 표지 안심 블러 전환">
+              19+ 블러 ON
+            </button>
+          </div>
+
+          <!-- 세부 태그 가로 스크롤 바 -->
+          <div class="tag-scroll-wrap">
+            <div class="h-scroll-row tag-matrix" id="tagFilterGroup"></div>
+            <button id="resetAllFiltersBtn" class="reset-mini-btn" type="button">초기화</button>
+          </div>
+        </div>
+
+        <!-- 네이티브 추천·혜택 비교 슬롯 -->
+        <div id="featuredSpotlightBar" class="spotlight-bar"></div>
+
+        <!-- 30초 웹툰 취향 영수증 바이럴 진입 배너 -->
+        <button type="button" id="viralTasteEntryBar" class="viral-taste-banner" data-open-taste-quiz="picker">
+          <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+            <span class="viral-taste-badge">TASTE</span>
+            <span class="viral-taste-copy">인생 웹툰 5편으로 내 취향 영수증 발급하기</span>
+          </div>
+          <span class="viral-taste-cta">30초 진단 &gt;</span>
+        </button>
+
+        <div id="webtoonGrid" class="poster-grid"></div>
+      </section>
+
+      <!-- VIEW 2: 내 서재 -->
+      <section id="tab-library" class="view-section">
+        <div class="section-bar">
+          <h2 class="section-heading">내 서재</h2>
+          <div class="library-metrics" id="librarySummaryStats"></div>
+        </div>
+
+        <div class="h-scroll-row" id="libraryFilterGroup" style="margin-bottom: 10px;">
+          <button type="button" class="platform-tab active" data-lib-filter="ALL">전체</button>
+          <button type="button" class="platform-tab" data-lib-filter="UNREAD">미열람 있음</button>
+          <button type="button" class="platform-tab" data-lib-filter="DONE">정주행 완료</button>
+          <button type="button" class="reset-mini-btn" id="catchupAllLibraryBtn" style="margin-left: auto;">전체 최신화</button>
+        </div>
+
+        <!-- 기기 간 내 서재 백업·복원 바 -->
+        <div class="library-backup-bar">
+          <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+            <span class="backup-label">기기 연동</span>
+            <span id="currentBackupCodeDisplay" class="backup-code-text">코드 미발급</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <button type="button" class="step-btn" id="issueBackupCodeBtn" style="height: 26px; padding: 0 8px;">백업코드 발급</button>
+            <input
+              type="text"
+              id="restoreCodeInput"
+              class="backup-code-input"
+              placeholder="TK-A1B2C3D4"
+              maxlength="13"
+              aria-label="복원할 서재 백업 코드"
+            />
+            <button type="button" class="step-btn" id="restoreBackupCodeBtn" style="height: 26px; padding: 0 8px;">불러오기</button>
+          </div>
+        </div>
+
+        <div id="libraryListContainer" class="library-rows"></div>
+      </section>
+
+      <!-- VIEW 3: 랭킹·리뷰·취향추천 -->
+      <section id="tab-curation" class="view-section">
+        <div class="section-bar">
+          <h2 class="section-heading">큐레이션</h2>
+          <div class="curation-mode-switch" id="curationModeSwitcher">
+            <button type="button" class="platform-tab active" data-curation-mode="RANKING">랭킹</button>
+            <button type="button" class="platform-tab" data-curation-mode="FOR_YOU">취향추천</button>
+            <button type="button" class="platform-tab" data-curation-mode="REVIEWS">한줄평</button>
+          </div>
+        </div>
+
+        <div class="h-scroll-row" id="curationFilterBar" style="margin-bottom: 14px;"></div>
+
+        <div id="curationContentContainer" class="library-rows"></div>
+      </section>
+
+      <!-- 공식 저작권·면책 고지 및 자동 동기화 상태 푸터 -->
+      <footer class="app-legal-footer">
+        <div class="footer-status-row">
+          <span class="status-dot"></span>
+          <span id="serverSyncStatusText">자동 동기화 스케줄러 가동 중 (12시간 주기)</span>
+        </div>
+        <div class="footer-policy-links">
+          <button type="button" class="policy-link-btn" data-open-policy="terms">이용약관</button>
+          <span class="policy-sep">·</span>
+          <button type="button" class="policy-link-btn policy-bold" data-open-policy="privacy">개인정보처리방침</button>
+          <span class="policy-sep">·</span>
+          <button type="button" class="policy-link-btn" data-open-policy="copyright">저작권·권리침해 신고</button>
+          <span class="policy-sep">·</span>
+          <button type="button" class="policy-link-btn" data-open-policy="youth">청소년보호 정책</button>
+        </div>
+        <p class="footer-disclaimer">
+          TOONINDEX는 네이버웹툰·카카오페이지·카카오웹툰·리디·레진코믹스의 공개 메타데이터와 공식 연재처 링크만 제공하는 웹툰 메타 검색 인덱스입니다. 모든 표지 및 작품 저작권은 각 원작자와 공식 플랫폼에 있으며, 본 서비스는 어떠한 웹툰 원문도 불법 복제·유통하지 않습니다.
+        </p>
+      </footer>
+    </main>
+
+    <!-- 모바일 하단 고정 탭바 -->
+    <nav class="bottom-tab-bar" aria-label="하단 메뉴">
+      <button type="button" class="bottom-tab active" data-tab="explore">
+        <i class="ph ph-compass"></i>
+        <span>탐색</span>
+      </button>
+      <button type="button" class="bottom-tab" data-tab="library">
+        <div class="tab-icon-wrap">
+          <i class="ph ph-books"></i>
+          <span class="tab-badge" id="headerUnreadBadge">5</span>
+        </div>
+        <span>내 서재</span>
+      </button>
+      <button type="button" class="bottom-tab" data-tab="curation">
+        <i class="ph ph-trophy"></i>
+        <span>랭킹·리뷰</span>
+      </button>
+    </nav>
+
+    <!-- 바텀 시트 상세 모달 -->
+    <div id="detailModalBackdrop" class="modal-backdrop hidden" aria-hidden="true">
+      <div class="bottom-sheet" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <div class="sheet-handle-bar">
+          <span class="sheet-pill"></span>
+          <button type="button" class="icon-close-btn" id="closeModalBtn" aria-label="닫기">
+            <i class="ph ph-x"></i>
+          </button>
+        </div>
+        <div id="modalBodyContent" class="sheet-content"></div>
+      </div>
+    </div>
+
+    <!-- 19+ 연령 확인 안내 모달 -->
+    <div id="ageVerifyModalBackdrop" class="modal-backdrop hidden" aria-hidden="true">
+      <div class="age-verify-dialog" role="dialog" aria-modal="true" aria-labelledby="ageVerifyHeading">
+        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+          <span class="age-19-chip" style="height: 22px; padding: 0 7px; font-size: 11.5px;">19+</span>
+          <h3 id="ageVerifyHeading" style="font-size: 16px; font-weight: 800;">성인 콘텐츠 연령 확인 안내</h3>
+        </div>
+        <p style="font-size: 13px; color: var(--text-sub); line-height: 1.55; margin-bottom: 16px;">
+          선택하신 메뉴 또는 표지 블러 해제 기능에는 만 19세 이상 이용가 웹툰의 메타데이터가 포함되어 있습니다. 만 19세 이상만 열람할 수 있으며, 실제 회차 감상 시에는 각 공식 플랫폼(네이버·카카오·리디·레진)의 성인 본인인증이 필요합니다.
+        </p>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" class="btn-bookmark-full" id="ageVerifyCancelBtn" style="flex: 1; height: 38px;">
+            일반 모드로 돌아가기
+          </button>
+          <button type="button" class="btn-primary" id="ageVerifyApproveBtn" style="flex: 1; height: 38px;">
+            만 19세 이상입니다
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 운영 정책·약관 안내 모달 -->
+    <div id="policyModalBackdrop" class="modal-backdrop hidden" aria-hidden="true">
+      <div class="bottom-sheet" role="dialog" aria-modal="true" aria-labelledby="policyModalTitle">
+        <div class="sheet-handle-bar">
+          <span class="sheet-pill"></span>
+          <button type="button" class="icon-close-btn" id="closePolicyModalBtn" aria-label="닫기">
+            <i class="ph ph-x"></i>
+          </button>
+        </div>
+        <div id="policyModalContent" class="sheet-content policy-modal-body"></div>
+      </div>
+    </div>
+
+    <!-- 웹툰 5편 픽 취향 영수증 모달 -->
+    <div id="tasteQuizModalBackdrop" class="modal-backdrop hidden" aria-hidden="true">
+      <div class="bottom-sheet" role="dialog" aria-modal="true" aria-labelledby="tasteQuizModalTitle">
+        <div class="sheet-handle-bar">
+          <span class="sheet-pill"></span>
+          <button type="button" class="icon-close-btn" id="closeTasteQuizModalBtn" aria-label="닫기">
+            <i class="ph ph-x"></i>
+          </button>
+        </div>
+        <div id="tasteQuizModalContent" class="sheet-content"></div>
+      </div>
+    </div>
+
+    <div id="toastContainer" class="toast-region" aria-live="polite"></div>
+  </div>
+
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+  <script src="./taste-receipt.js"></script>
+</body>
+</html>

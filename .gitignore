@@ -1,0 +1,9 @@
+covers/cache/
+data/toonindex.sqlite
+data/toonindex.sqlite-shm
+data/toonindex.sqlite-wal
+data/community-store.json
+.env
+.env.local
+node_modules/
+*.log

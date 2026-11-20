@@ -1,0 +1,15 @@
+{
+  "name": "toonindex",
+  "version": "1.1.0",
+  "description": "TOONINDEX - 한국 웹툰 통합 메타 검색 · 표준 태그 큐레이션 · 크로스플랫폼 내 서재",
+  "type": "module",
+  "main": "scripts/server.mjs",
+  "scripts": {
+    "start": "node scripts/server.mjs",
+    "sync": "node scripts/sync-webtoons.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "private": true
+}

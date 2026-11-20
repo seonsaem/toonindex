@@ -1,0 +1,30 @@
+{
+  "name": "TOONINDEX - 웹툰 메타검색 & 통합 서재",
+  "short_name": "TOONINDEX",
+  "description": "네이버·카카오·리디·레진 4,700+ 웹툰 통합 표준 태그 검색, 실시간 랭킹 및 내 서재 정주행 관리",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#111113",
+  "theme_color": "#111113",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

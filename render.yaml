@@ -1,0 +1,27 @@
+# Render Blueprint (https://render.com)
+# 참고: 무료(free) 플랜으로 먼저 체험 배포하실 경우 아래 disk 블록을 주석 처리하시면 됩니다.
+# (영구 DB 보존이 필요한 정식 운영 시에는 Starter 플랜 이상에서 /app/data 디스크 유지 권장)
+services:
+  - type: web
+    name: toonindex
+    runtime: docker
+    region: singapore
+    plan: starter
+    healthCheckPath: /api/status
+    disk:
+      name: toonindex-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4173"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: STRICT_YOUTH_PROTECTION
+        value: "1"
+      - key: CONTACT_EMAIL
+        value: support@toonindex.kr
+      - key: ADMIN_TOKEN
+        generateValue: true
