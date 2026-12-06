@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toonindex-shell-v5';
+const CACHE_NAME = 'toonindex-shell-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -41,13 +41,12 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  // HTML 및 카탈로그(data.js)는 최신성 보장을 위해 Network-First + 오프라인 캐시 폴백
+  // HTML · JS · CSS · JSON 앱 셸은 버전 불일치 방지를 위해 Network-First + 오프라인 캐시 폴백
   if (
     req.mode === 'navigate' ||
     url.pathname === '/' ||
     url.pathname.endsWith('/') ||
-    url.pathname.endsWith('/index.html') ||
-    url.pathname.endsWith('/data.js')
+    /\.(html|js|css|json)$/i.test(url.pathname)
   ) {
     event.respondWith(
       fetch(req)
@@ -58,7 +57,13 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+        .catch(() =>
+          caches
+            .match(req)
+            .then((cached) =>
+              cached || (req.mode === 'navigate' ? caches.match('./index.html') : undefined)
+            )
+        )
     );
     return;
   }
