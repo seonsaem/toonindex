@@ -313,6 +313,7 @@
                 src="${escapeHtml(appBridge.getCoverSrc(w.thumbnail_url))}"
                 alt="${escapeHtml(w.title)}"
                 class="receipt-rec-thumb ${appBridge.getAdultBlurClass(w)}"
+                style="${escapeHtml(appBridge.getCoverStyle ? appBridge.getCoverStyle(w) : '')}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
                 onerror="this.onerror=null;this.src='./icon.svg';"
@@ -600,7 +601,7 @@
 
       ctx.fillStyle = '#8e8e98';
       ctx.font = '700 22px monospace';
-      const brandFoot = 'TOONINDEX // 5개 웹툰 플랫폼 4,704편 통합 검색 & 취향 진단';
+      const brandFoot = `TOONINDEX // 5개 웹툰 플랫폼 ${appBridge.getAllWebtoons().length.toLocaleString()}편 통합 검색 & 취향 진단`;
       const bfW = ctx.measureText(brandFoot).width;
       ctx.fillText(brandFoot, (width - bfW) / 2, footerY + 56);
 
@@ -751,6 +752,7 @@
                 src="${escapeHtml(appBridge.getCoverSrc(w.thumbnail_url))}"
                 alt="${escapeHtml(w.title)}"
                 class="taste-pick-thumb ${appBridge.getAdultBlurClass(w)}"
+                style="${escapeHtml(appBridge.getCoverStyle ? appBridge.getCoverStyle(w) : '')}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
                 onerror="this.onerror=null;this.src='./icon.svg';"
@@ -786,7 +788,7 @@
               type="search"
               id="tastePickerSearchInput"
               class="form-input"
-              placeholder="인생 웹툰 제목·작가 검색 (4,704편)"
+              placeholder="인생 웹툰 제목·작가 검색 (${appBridge.getAllWebtoons().length.toLocaleString()}편)"
               value="${escapeHtml(pickerState.searchQuery)}"
               style="flex: 1;"
             />
@@ -898,18 +900,20 @@
       backdrop.setAttribute('aria-hidden', 'false');
     }
 
-    function closeTasteModal() {
+    function closeTasteModal(skipHistory = false) {
       const backdrop = document.getElementById('tasteQuizModalBackdrop');
       if (!backdrop || backdrop.classList.contains('hidden')) return;
       backdrop.classList.add('hidden');
       backdrop.setAttribute('aria-hidden', 'true');
       pickerState.viewingSharedIds = null;
-      try {
-        if (window.location.search.includes('taste=')) {
-          window.history.replaceState(null, '', window.location.pathname);
+      if (!skipHistory) {
+        try {
+          if (window.location.search.includes('taste=')) {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
     }
 
@@ -950,6 +954,15 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeTasteModal();
+    });
+    window.addEventListener('popstate', () => {
+      try {
+        if (!window.location.search.includes('taste=')) {
+          closeTasteModal(true);
+        }
+      } catch {
+        // ignore
+      }
     });
 
     document.body.addEventListener('click', (e) => {

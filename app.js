@@ -356,6 +356,7 @@
     { key: 'ADULT_TOP', label: '19+ 인기 TOP' },
     { key: 'MULTI', label: '동시연재 비교' },
     { key: 'PF_NAVER', label: '네이버 TOP' },
+    { key: 'PF_KAKAO_PAGE', label: '카카오페이지 TOP' },
     { key: 'PF_KAKAO_WEBTOON', label: '카카오웹툰 TOP' },
     { key: 'PF_RIDI', label: '리디 TOP' },
     { key: 'PF_LEZHIN', label: '레진 TOP' },
@@ -381,6 +382,22 @@
     return `${yyyy}-${mm}-${dd}`;
   }
 
+  function ensureDirectCoverExt(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return './icon.svg';
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname.toLowerCase().endsWith('kakaopagecdn.com')) {
+        if (!/\.(jpg|jpeg|png|webp)$/i.test(parsed.pathname)) {
+          parsed.pathname = `${parsed.pathname}.webp`;
+          return parsed.toString();
+        }
+      }
+    } catch {
+      // ignore malformed URL
+    }
+    return rawUrl;
+  }
+
   function getCoverSrc(rawUrl) {
     if (!rawUrl) return './icon.svg';
     if (rawUrl.startsWith('/api/cover')) {
@@ -392,7 +409,7 @@
             parsed.searchParams.get('fallback') ||
             '';
           if (directUrl.startsWith('https://')) {
-            return directUrl;
+            return ensureDirectCoverExt(directUrl);
           }
         } catch {
           // fallback below
@@ -401,8 +418,27 @@
       }
       return `${API_ORIGIN}${rawUrl}`;
     }
+    if (rawUrl.startsWith('https://')) {
+      return ensureDirectCoverExt(rawUrl);
+    }
     const sep = rawUrl.includes('?') ? '&' : '?';
     return `${rawUrl}${sep}v=${encodeURIComponent(SYNCED_AT || '3')}`;
+  }
+
+  function getCoverStyle(w) {
+    if (
+      !w ||
+      !w.bg_url ||
+      !String(w.thumbnail_url || '').includes('kakaopagecdn.com')
+    ) {
+      return '';
+    }
+    const rawBg = String(w.bg_url).trim();
+    if (!rawBg.startsWith('https://')) return '';
+    const safeBg = ensureDirectCoverExt(rawBg).replace(/["'()\\]/g, '');
+    const rawColor = String(w.bg_color || '#18181b').trim();
+    const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#18181b';
+    return `background: ${safeColor} url('${safeBg}') center / cover no-repeat;`;
   }
 
   function getPlatformsForWebtoon(webtoonId) {
@@ -495,7 +531,7 @@
     container.innerHTML = visibleTags
       .map((tag) => {
         const isActive = state.selectedTagIds.has(tag.id);
-        return `<button type="button" class="tag-chip ${isActive ? 'active' : ''}" data-tag-id="${tag.id}">#${tag.name}</button>`;
+        return `<button type="button" class="tag-chip ${isActive ? 'active' : ''}" data-tag-id="${tag.id}">#${escapeHtml(tag.name)}</button>`;
       })
       .join('');
   }
@@ -614,7 +650,7 @@
           .slice(0, 3)
           .map((t) => {
             const isMatched = state.selectedTagIds.has(t.id);
-            return `<span class="poster-tag ${isMatched ? 'matched' : ''}" data-card-tag-id="${t.id}">#${t.name}</span>`;
+            return `<span class="poster-tag ${isMatched ? 'matched' : ''}" data-card-tag-id="${t.id}">#${escapeHtml(t.name)}</span>`;
           })
           .join('');
 
@@ -625,6 +661,7 @@
                 src="${escapeHtml(getCoverSrc(w.thumbnail_url))}"
                 alt="${escapeHtml(w.title)}"
                 class="poster-cover-img ${getAdultBlurClass(w)}"
+                style="${escapeHtml(getCoverStyle(w))}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
                 onerror="this.onerror=null;this.src='./icon.svg';"
@@ -690,7 +727,11 @@
 
   function updateHeaderUnreadBadge() {
     const totalUnread = calculateTotalUnreadEpisodes();
-    document.getElementById('headerUnreadBadge').textContent = String(totalUnread);
+    const badgeEl = document.getElementById('headerUnreadBadge');
+    if (badgeEl) {
+      badgeEl.textContent = String(totalUnread);
+      badgeEl.classList.toggle('hidden', totalUnread <= 0);
+    }
   }
 
   function renderLibraryTab() {
@@ -755,7 +796,7 @@
                   )
                   .join('')}
               </select>`
-            : `<span>${primaryPlatform.name}</span>`;
+            : `<span>${escapeHtml(primaryPlatform.name)}</span>`;
 
         return `
           <div class="library-card ${unread > 0 ? 'unread-focus' : ''}">
@@ -763,6 +804,7 @@
               src="${escapeHtml(getCoverSrc(w.thumbnail_url))}"
               alt="${escapeHtml(w.title)}"
               class="library-thumb ${getAdultBlurClass(w)}"
+              style="${escapeHtml(getCoverStyle(w))}"
               referrerpolicy="no-referrer"
               onerror="this.onerror=null;this.src='./icon.svg';"
               data-open-modal="${w.id}"
@@ -789,7 +831,7 @@
               </div>
               <div style="font-size: 12px; color: var(--text-sub); white-space: nowrap; display: flex; align-items: center; gap: 6px;">
                 ${platformSelectHtml}
-                <span>· ${primaryPlatformRow.last_updated_at}</span>
+                <span>· ${escapeHtml(primaryPlatformRow.last_updated_at)}</span>
               </div>
 
               <div class="library-controls-row">
@@ -945,6 +987,7 @@
                 src="${escapeHtml(getCoverSrc(w.thumbnail_url))}"
                 alt="${escapeHtml(w.title)}"
                 class="library-thumb ${getAdultBlurClass(w)}"
+                style="${escapeHtml(getCoverStyle(w))}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
                 onerror="this.onerror=null;this.src='./icon.svg';"
@@ -999,6 +1042,7 @@
                 src="${escapeHtml(getCoverSrc(w.thumbnail_url))}"
                 alt="${escapeHtml(w.title)}"
                 class="library-thumb ${getAdultBlurClass(w)}"
+                style="${escapeHtml(getCoverStyle(w))}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
                 onerror="this.onerror=null;this.src='./icon.svg';"
@@ -1089,6 +1133,7 @@
                   src="${escapeHtml(getCoverSrc(w.thumbnail_url))}"
                   alt="${escapeHtml(w.title)}"
                   class="feed-work-thumb ${getAdultBlurClass(w)}"
+                  style="${escapeHtml(getCoverStyle(w))}"
                   referrerpolicy="no-referrer"
                   loading="lazy"
                   onerror="this.onerror=null;this.src='./icon.svg';"
@@ -1250,11 +1295,15 @@
     const rawOfficialTags = (w.official_tags || []).filter(
       (ot) => !tags.some((t) => t.name === ot)
     );
+    const displaySummary =
+      IS_STATIC_GITHUB_PAGES && String(w.summary || '').includes('상세 창을 열면')
+        ? String(w.summary).replace(/\s*상세 창을 열면[^.]*\.?/g, '').trim()
+        : w.summary;
 
     const modalBody = document.getElementById('modalBodyContent');
     modalBody.innerHTML = `
       <div class="dialog-hero">
-        <img src="${escapeHtml(getCoverSrc(w.thumbnail_url))}" alt="${escapeHtml(w.title)}" class="dialog-cover ${getAdultBlurClass(w)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='./icon.svg';" />
+        <img src="${escapeHtml(getCoverSrc(w.thumbnail_url))}" alt="${escapeHtml(w.title)}" class="dialog-cover ${getAdultBlurClass(w)}" style="${escapeHtml(getCoverStyle(w))}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='./icon.svg';" />
         <div style="min-width: 0; padding-right: 28px;">
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 6px;">
             ${isAdult ? '<span class="age-19-chip">19세 이용가</span>' : ''}
@@ -1281,7 +1330,7 @@
             ${escapeHtml(w.author_story)} · ${escapeHtml(w.rank_badge || w.age_rating)} · <strong style="color: var(--accent);">★ ${w.avg_rating.toFixed(2)}</strong> (${w.review_count})
           </p>
           <p style="font-size: 13px; color: var(--text-main); line-height: 1.55; margin-bottom: 14px;">
-            ${escapeHtml(w.summary)}
+            ${escapeHtml(displaySummary)}
           </p>
           <div style="display: flex; gap: 8px;">
             <button
@@ -1610,16 +1659,18 @@
     });
   }
 
-  function closeDetailModal() {
+  function closeDetailModal(skipHistory = false) {
     const backdrop = document.getElementById('detailModalBackdrop');
     backdrop.classList.add('hidden');
     backdrop.setAttribute('aria-hidden', 'true');
     state.currentModalWebtoonId = null;
     state.tagDrawerOpen = false;
-    try {
-      window.history.replaceState(null, '', window.location.pathname);
-    } catch {
-      // ignore
+    if (!skipHistory) {
+      try {
+        window.history.replaceState(null, '', window.location.pathname);
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -1973,6 +2024,13 @@
     const ageVerifyApproveBtn = document.getElementById('ageVerifyApproveBtn');
     const ageVerifyCancelBtn = document.getElementById('ageVerifyCancelBtn');
     const ageVerifyModal = document.getElementById('ageVerifyModalBackdrop');
+    const closeAgeVerifyModal = () => {
+      pendingAgeAction = null;
+      if (ageVerifyModal) {
+        ageVerifyModal.classList.add('hidden');
+        ageVerifyModal.setAttribute('aria-hidden', 'true');
+      }
+    };
     if (ageVerifyApproveBtn && ageVerifyModal) {
       ageVerifyApproveBtn.addEventListener('click', () => {
         state.ageVerified = true;
@@ -1987,10 +2045,11 @@
       });
     }
     if (ageVerifyCancelBtn && ageVerifyModal) {
-      ageVerifyCancelBtn.addEventListener('click', () => {
-        pendingAgeAction = null;
-        ageVerifyModal.classList.add('hidden');
-        ageVerifyModal.setAttribute('aria-hidden', 'true');
+      ageVerifyCancelBtn.addEventListener('click', closeAgeVerifyModal);
+    }
+    if (ageVerifyModal) {
+      ageVerifyModal.addEventListener('click', (e) => {
+        if (e.target.id === 'ageVerifyModalBackdrop') closeAgeVerifyModal();
       });
     }
 
@@ -2323,7 +2382,7 @@
 
     document
       .getElementById('closeModalBtn')
-      .addEventListener('click', closeDetailModal);
+      .addEventListener('click', () => closeDetailModal());
     document
       .getElementById('detailModalBackdrop')
       .addEventListener('click', (e) => {
@@ -2332,9 +2391,23 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closePolicyModal();
+        closeAgeVerifyModal();
         if (state.currentModalWebtoonId !== null) {
           closeDetailModal();
         }
+      }
+    });
+    window.addEventListener('popstate', () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const deepWebtoonId = Number(params.get('webtoon'));
+        if (!deepWebtoonId && state.currentModalWebtoonId !== null) {
+          closeDetailModal(true);
+        } else if (deepWebtoonId && webtoonById.has(deepWebtoonId)) {
+          openDetailModal(deepWebtoonId);
+        }
+      } catch {
+        // ignore
       }
     });
 
@@ -2598,6 +2671,7 @@
     isAdultWebtoon,
     getPlatformsForWebtoon,
     getCoverSrc,
+    getCoverStyle,
     getAdultBlurClass,
     showToast,
     addMultipleToLibrary,

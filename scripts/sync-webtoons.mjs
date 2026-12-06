@@ -25,6 +25,63 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+const SYNC_DATE_STR = new Date().toISOString().slice(0, 10);
+
+function isGenericPlaceholderCover(url) {
+  if (!url || typeof url !== 'string') return true;
+  return url.includes('shared/ogImage') || url.includes('default_thumb');
+}
+
+function ensureKakaoCdnExt(rawUrl, defaultExt = '.webp') {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.toLowerCase().endsWith('kakaopagecdn.com')) {
+      if (!/\.(jpg|jpeg|png|webp)$/i.test(parsed.pathname)) {
+        parsed.pathname = `${parsed.pathname}${defaultExt}`;
+        return parsed.toString();
+      }
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return rawUrl;
+}
+
+async function fetchKwDecorator(contentId) {
+  if (!contentId) return { cover: '', synopsis: '', genres: [] };
+  try {
+    const res = await fetch(
+      `https://gateway-kw.kakao.com/decorator/v2/decorator/contents/${encodeURIComponent(contentId)}`,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept-Language': 'ko'
+        }
+      }
+    );
+    if (!res.ok) return { cover: '', synopsis: '', genres: [] };
+    const json = await res.json();
+    const data = json?.data || {};
+    const rawCover = data.sharingThumbnailImage || data.thumbnailImage || '';
+    const cover =
+      rawCover && !isGenericPlaceholderCover(rawCover)
+        ? ensureKakaoCdnExt(rawCover, '.jpg')
+        : '';
+    const genres = Array.isArray(data.genre)
+      ? data.genre
+      : data.genre
+        ? [data.genre]
+        : [];
+    return {
+      cover,
+      synopsis: cleanSynopsis(data.synopsis || ''),
+      genres: genres.filter(Boolean)
+    };
+  } catch {
+    return { cover: '', synopsis: '', genres: [] };
+  }
+}
 
 const DAY_CODE_MAP = {
   MONDAY: 'MON',
@@ -260,9 +317,10 @@ function extractTagIds(title, synopsis, officialTags = []) {
 
 async function fetchOgMeta(detailUrl, fallbackCover = '', fallbackDesc = '') {
   try {
+    const isKakaoUrl = detailUrl.includes('kakao.com');
     const res = await fetch(detailUrl, {
       headers: {
-        'User-Agent': USER_AGENT,
+        'User-Agent': isKakaoUrl ? 'facebookexternalhit/1.1' : USER_AGENT,
         'Accept-Language': 'ko-KR,ko;q=0.9'
       }
     });
@@ -274,8 +332,13 @@ async function fetchOgMeta(detailUrl, fallbackCover = '', fallbackDesc = '') {
     const ogDesc =
       html.match(/property="og:description"\s+content="([^"]+)"/)?.[1] ||
       html.match(/name="description"\s+content="([^"]+)"/)?.[1];
+    const cleanedImg = ogImg
+      ? ensureKakaoCdnExt(ogImg.replace(/&amp;/g, '&').replace(/#.*$/, ''), '.jpg')
+      : '';
+    const resolvedCover =
+      cleanedImg && !isGenericPlaceholderCover(cleanedImg) ? cleanedImg : fallbackCover;
     return {
-      cover: ogImg ? ogImg.replace(/#.*$/, '') : fallbackCover,
+      cover: resolvedCover,
       desc: ogDesc ? cleanSynopsis(ogDesc) : fallbackDesc
     };
   } catch {
@@ -467,7 +530,7 @@ async function syncNaverWebtoons() {
             status: detail.rest ? '휴재' : detail.finished ? '완결' : '연재중',
             latest_episode: latestEp,
             free_episode_count: detail.finished ? Math.min(15, latestEp) : Math.max(1, latestEp - 5),
-            last_updated_at: '2026-10-28'
+            last_updated_at: SYNC_DATE_STR
           }
         ]
       };
@@ -493,6 +556,13 @@ async function syncNaverWebtoons() {
       badge: '네이버 연재작',
       popScore: 600
     };
+    const dayLabelText = serialDays
+      .map((d) => KOR_DAY_LABEL[d] || '')
+      .filter(Boolean)
+      .join('·');
+    const lightSummary = isCompleted
+      ? `${baseItem.titleName} — ${authorText} 작가의 네이버웹툰 완결 작품입니다.`
+      : `${baseItem.titleName} — ${authorText} 작가의 네이버웹툰 ${dayLabelText ? `${dayLabelText} ` : ''}연재작입니다.`;
 
     lightCollected.push({
       sourceId: `NAVER_${titleId}`,
@@ -506,7 +576,7 @@ async function syncNaverWebtoons() {
       title: baseItem.titleName,
       author_story: authorText,
       author_art: authorText,
-      summary: `${baseItem.titleName} (${authorText} 작가). 상세 창을 열면 네이버웹툰 실시간 줄거리와 정확한 최신 회차 정보를 불러옵니다.`,
+      summary: lightSummary,
       age_rating: isAdult ? '19세 이용가' : '전체 이용가',
       avg_rating: star5,
       review_count: Math.max(80, Math.floor(1500 - rankInfo.dayRank * 12)),
@@ -520,7 +590,7 @@ async function syncNaverWebtoons() {
           status: baseItem.rest ? '휴재' : isCompleted ? '완결' : '연재중',
           latest_episode: estLatestEp,
           free_episode_count: isCompleted ? 10 : Math.max(1, estLatestEp - 5),
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     });
@@ -580,14 +650,14 @@ async function syncKakaoWebtoons() {
     }
   }
 
-  // 카카오웹툰 실제 인기 순위(sorting.popularity) 오름차순으로 정렬하여 상위 16편 프리패치
+  // 카카오웹툰 실제 인기 순위(sorting.popularity) 오름차순으로 정렬하여 상위 24편 프리패치
   const allEntries = [...allMap.values()].sort((a, b) => a.popRank - b.popRank);
-  const priorityEntries = allEntries.filter((e) => !e.isAdult).slice(0, 16);
+  const priorityEntries = allEntries.filter((e) => !e.isAdult).slice(0, 24);
   const priorityIds = new Set(priorityEntries.map((e) => e.content.id));
   const lightEntries = allEntries.filter((e) => !priorityIds.has(e.content.id));
 
   console.log(
-    `  -> 카카오웹툰 전체 ${allEntries.length}편 중 인기 최상위 ${priorityEntries.length}편 og:image 프리패치 및 나머지 전체 인덱싱 중...`
+    `  -> 카카오웹툰 전체 ${allEntries.length}편 중 인기 최상위 ${priorityEntries.length}편 데코레이터 포스터 프리패치 및 나머지 전체 인덱싱 중...`
   );
 
   function buildKwAuthor(content) {
@@ -613,11 +683,16 @@ async function syncKakaoWebtoons() {
     async ({ content, isAdult, serialDays, isCompleted, popRank, viewsRank }) => {
       const seoId = content.seoId || content.title.replace(/\s+/g, '-');
       const detailUrl = `https://webtoon.kakao.com/content/${encodeURIComponent(seoId)}/${content.id}`;
-      const fallbackCover = content.featuredCharacterImageA || content.backgroundImage || '';
+      const charCover = ensureKakaoCdnExt(content.featuredCharacterImageA || '', '.webp');
+      const bgCover = ensureKakaoCdnExt(content.backgroundImage || '', '.webp');
+      const fallbackCover = charCover || bgCover;
       const fallbackSummary = cleanSynopsis(content.catchphraseTwoLines || content.title);
-      const og = await fetchOgMeta(detailUrl, fallbackCover, fallbackSummary);
+      const dec = await fetchKwDecorator(content.id);
       const { storyAuthor, artAuthor } = buildKwAuthor(content);
-      const rawTags = normalizeOfficialTags(content.seoKeywords || ['판타지', '액션'], isAdult);
+      const rawTags = normalizeOfficialTags(
+        [...(content.seoKeywords || ['판타지', '액션']), ...(dec.genres || [])],
+        isAdult
+      );
       const estLatestEp = isCompleted ? 120 + (content.id % 65) : 55 + (content.id % 90);
       const popScore = Number(Math.max(100, 1001 - popRank * 1.4).toFixed(2));
       const rating = Number(Math.max(4.65, 4.97 - Math.min(30, popRank) * 0.008).toFixed(2));
@@ -635,11 +710,13 @@ async function syncKakaoWebtoons() {
         title: content.title,
         author_story: storyAuthor,
         author_art: artAuthor,
-        summary: og.desc && og.desc.length > 18 ? og.desc : fallbackSummary,
+        summary: dec.synopsis && dec.synopsis.length > 15 ? dec.synopsis : fallbackSummary,
         age_rating: isAdult ? '19세 이용가' : '15세 이용가',
         avg_rating: rating,
         review_count: Math.max(300, Math.floor(2200 - popRank * 25)),
-        thumbnail_url: og.cover || fallbackCover,
+        thumbnail_url: dec.cover || fallbackCover,
+        bg_url: !dec.cover && charCover && bgCover ? bgCover : null,
+        bg_color: !dec.cover ? content.backgroundColor || null : null,
         officialTags: rawTags.length > 0 ? rawTags : ['판타지', '액션'],
         platforms: [
           {
@@ -649,7 +726,7 @@ async function syncKakaoWebtoons() {
             status: isCompleted ? '완결' : '연재중',
             latest_episode: estLatestEp,
             free_episode_count: isCompleted ? 10 : Math.max(4, estLatestEp - 8),
-            last_updated_at: '2026-10-28'
+            last_updated_at: SYNC_DATE_STR
           }
         ]
       };
@@ -659,7 +736,9 @@ async function syncKakaoWebtoons() {
   const lightKw = lightEntries.map(({ content, isAdult, serialDays, isCompleted, popRank }) => {
     const seoId = content.seoId || content.title.replace(/\s+/g, '-');
     const detailUrl = `https://webtoon.kakao.com/content/${encodeURIComponent(seoId)}/${content.id}`;
-    const fallbackCover = content.backgroundImage || content.featuredCharacterImageA || '';
+    const charCover = ensureKakaoCdnExt(content.featuredCharacterImageA || '', '.webp');
+    const bgCover = ensureKakaoCdnExt(content.backgroundImage || '', '.webp');
+    const primaryCover = charCover || bgCover;
     const summary = cleanSynopsis(content.catchphraseTwoLines || `${content.title} 공식 연재 웹툰`);
     const { storyAuthor, artAuthor } = buildKwAuthor(content);
     const rawTags = normalizeOfficialTags(content.seoKeywords || ['판타지'], isAdult);
@@ -692,7 +771,9 @@ async function syncKakaoWebtoons() {
       age_rating: isAdult ? '19세 이용가' : '전체 이용가',
       avg_rating: rating,
       review_count: Math.max(80, Math.floor(1200 - Math.min(1000, popRank))),
-      thumbnail_url: `/api/cover?kwUrl=${encodeURIComponent(detailUrl)}&fallback=${encodeURIComponent(fallbackCover)}`,
+      thumbnail_url: `/api/cover?kwId=${content.id}&url=${encodeURIComponent(primaryCover)}`,
+      bg_url: charCover && bgCover ? bgCover : null,
+      bg_color: content.backgroundColor || null,
       officialTags: rawTags.length > 0 ? rawTags : ['판타지'],
       platforms: [
         {
@@ -702,7 +783,7 @@ async function syncKakaoWebtoons() {
           status: isCompleted ? '완결' : '연재중',
           latest_episode: estLatestEp,
           free_episode_count: isCompleted ? 8 : Math.max(4, estLatestEp - 8),
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     };
@@ -1003,7 +1084,8 @@ async function syncLezhinWebtoons() {
     const freeEp = Math.max(1, Number(item.freedEpisodeSize || 4));
     const estTotalEp = isCompleted ? Math.max(freeEp + 25, 45 + (Number(item.id) % 55)) : Math.max(freeEp + 18, 30 + (Number(item.id) % 60));
 
-    let summary = `${item.title} (${storyAuthor} 작가). 레진코믹스 ${korTags.slice(0, 2).join('·')} 인기 웹툰입니다. 상세 창을 열면 레진코믹스 실시간 줄거리를 불러옵니다.`;
+    const cleanTagText = korTags.filter((t) => t !== '19+성인').slice(0, 2).join('·') || '인기';
+    let summary = `${item.title} (${storyAuthor} 작가) — 레진코믹스 ${cleanTagText} ${isCompleted ? '완결' : '연재'} 웹툰입니다.`;
     let detailLoaded = false;
 
     if (preDownload) {
@@ -1065,7 +1147,7 @@ async function syncLezhinWebtoons() {
           status: isCompleted ? '완결' : '연재중',
           latest_episode: estTotalEp,
           free_episode_count: freeEp,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     };
@@ -1094,7 +1176,7 @@ async function getMultiPlatformCatalog() {
       age_rating: '15세 이용가',
       avg_rating: 4.96,
       review_count: 3480,
-      ogSourceUrl: 'https://webtoon.kakao.com/content/%EB%82%98-%ED%98%BC%EC%9E%90%EB%A7%8C-%EB%A0%88%EB%B2%A8%EC%97%85/2320',
+      ogSourceUrl: 'https://page.kakao.com/content/50866481',
       fallbackCover: 'https://kr-a.kakaopagecdn.com/P/C/2320/sharing/2x/eacb00ec-9034-42cb-a533-7c7690741113.jpg',
       officialTags: ['판타지', '헌터물', '먼치킨', '각성', '던전', '사이다'],
       platforms: [
@@ -1128,7 +1210,7 @@ async function getMultiPlatformCatalog() {
       age_rating: '전체 이용가',
       avg_rating: 4.91,
       review_count: 1620,
-      ogSourceUrl: 'https://webtoon.kakao.com/content/%EC%9D%B4%EB%B2%88-%EC%83%9D%EC%9D%80-%EA%B0%80%EC%A3%BC%EA%B0%80-%EB%90%98%EA%B2%A0%EC%8A%B5%EB%8B%88%EB%8B%A4/2473',
+      ogSourceUrl: 'https://page.kakao.com/content/56566288',
       fallbackCover: 'https://kr-a.kakaopagecdn.com/P/C/2473/sharing/2x/87cd281e-27e3-44b1-afe0-ebafb2e964a5.jpg',
       officialTags: ['로맨스판타지', '회귀', '두뇌싸움', '영지경영', '가주'],
       platforms: [
@@ -1139,7 +1221,7 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 168,
           free_episode_count: 20,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         },
         {
           platform: 'KAKAO_WEBTOON',
@@ -1148,7 +1230,7 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 168,
           free_episode_count: 20,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     },
@@ -1173,16 +1255,7 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 118,
           free_episode_count: 8,
-          last_updated_at: '2026-10-28'
-        },
-        {
-          platform: 'KAKAO_PAGE',
-          outlink_url: 'https://page.kakao.com/content/66442464',
-          serial_days: ['SUN'],
-          status: '연재중',
-          latest_episode: 118,
-          free_episode_count: 8,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     },
@@ -1196,13 +1269,13 @@ async function getMultiPlatformCatalog() {
       age_rating: '15세 이용가',
       avg_rating: 4.90,
       review_count: 1120,
-      ogSourceUrl: 'https://webtoon.kakao.com/content/%EA%B2%B0%ED%98%BC-%EC%9E%A5%EC%82%AC/2859',
+      ogSourceUrl: 'https://page.kakao.com/content/59033754',
       fallbackCover: 'https://kr-a.kakaopagecdn.com/P/C/2859/sharing/2x/1218ea45-dc39-4805-9be8-b246d8eb037d.jpg',
       officialTags: ['로맨스판타지', '회귀', '계약결혼', '후회남', '영지발전'],
       platforms: [
         {
           platform: 'KAKAO_PAGE',
-          outlink_url: 'https://page.kakao.com/content/58797914',
+          outlink_url: 'https://page.kakao.com/content/59033754',
           serial_days: ['COMPLETED'],
           status: '완결',
           latest_episode: 138,
@@ -1239,7 +1312,7 @@ async function getMultiPlatformCatalog() {
       age_rating: '15세 이용가',
       avg_rating: 4.89,
       review_count: 980,
-      ogSourceUrl: 'https://webtoon.kakao.com/content/%ED%94%BD-%EB%AF%B8-%EC%97%85/3205',
+      ogSourceUrl: 'https://page.kakao.com/content/60914825',
       fallbackCover: 'https://kr-a.kakaopagecdn.com/P/C/3205/sharing/2x/39e0333b-49da-487e-9d46-70a876092fd8.jpg',
       officialTags: ['판타지', '헌터물', '두뇌싸움', '생존', '다크'],
       platforms: [
@@ -1250,7 +1323,7 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 132,
           free_episode_count: 10,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         },
         {
           platform: 'KAKAO_WEBTOON',
@@ -1259,7 +1332,7 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 132,
           free_episode_count: 10,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     },
@@ -1273,18 +1346,18 @@ async function getMultiPlatformCatalog() {
       age_rating: '15세 이용가',
       avg_rating: 4.92,
       review_count: 1410,
-      ogSourceUrl: 'https://webtoon.kakao.com/content/%EA%B2%80%EC%88%A0%EB%AA%85%EA%B0%80-%EB%A7%89%EB%82%B4%EC%95%84%EB%93%A4/2922',
+      ogSourceUrl: 'https://page.kakao.com/content/59264548',
       fallbackCover: 'https://kr-a.kakaopagecdn.com/P/C/2922/sharing/2x/88e06c8e-a182-4a2b-8723-39a003a96f8f.jpg',
       officialTags: ['판타지', '회귀', '먼치킨', '검술', '사이다'],
       platforms: [
         {
           platform: 'KAKAO_PAGE',
-          outlink_url: 'https://page.kakao.com/content/59334931',
+          outlink_url: 'https://page.kakao.com/content/59264548',
           serial_days: ['SUN'],
           status: '연재중',
           latest_episode: 142,
           free_episode_count: 12,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         },
         {
           platform: 'KAKAO_WEBTOON',
@@ -1293,7 +1366,7 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 142,
           free_episode_count: 12,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     },
@@ -1307,7 +1380,7 @@ async function getMultiPlatformCatalog() {
       age_rating: '15세 이용가',
       avg_rating: 4.94,
       review_count: 1890,
-      ogSourceUrl: 'https://webtoon.kakao.com/content/%EC%95%85%EC%97%AD%EC%9D%98-%EC%97%94%EB%94%A9%EC%9D%80-%EC%A3%BD%EC%9D%8C%EB%BF%90/2315',
+      ogSourceUrl: 'https://page.kakao.com/content/54845189',
       fallbackCover: 'https://kr-a.kakaopagecdn.com/P/C/2315/sharing/2x/19e25a07-99b4-466b-bd85-8f8b2f8072bd.jpg',
       officialTags: ['로맨스판타지', '빙의', '두뇌싸움', '생존', '후회남'],
       platforms: [
@@ -1318,7 +1391,7 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 165,
           free_episode_count: 15,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
         },
         {
           platform: 'KAKAO_WEBTOON',
@@ -1327,7 +1400,147 @@ async function getMultiPlatformCatalog() {
           status: '연재중',
           latest_episode: 165,
           free_episode_count: 15,
-          last_updated_at: '2026-10-28'
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    },
+    {
+      sourceId: 'KP_LOGIN_MURIM',
+      title: '로그인 무림',
+      author_story: '산천',
+      author_art: '장철벽',
+      summary:
+        '최하위 헌터 진태경이 우연히 손에 넣은 VR 게임기를 통해 무림 세계에 접속해, 무공과 내공을 현실에서도 발휘하며 성장하는 헌터·무협 액션 웹툰.',
+      age_rating: '전체 이용가',
+      avg_rating: 4.91,
+      review_count: 1320,
+      platform_rank: 6,
+      rank_badge: '카카오페이지 인기작',
+      popularity_score: 972,
+      ogSourceUrl: 'https://page.kakao.com/content/54872059',
+      fallbackCover: '',
+      officialTags: ['판타지', '무협', '헌터물', '먼치킨', '사이다'],
+      platforms: [
+        {
+          platform: 'KAKAO_PAGE',
+          outlink_url: 'https://page.kakao.com/content/54872059',
+          serial_days: ['SAT'],
+          status: '연재중',
+          latest_episode: 210,
+          free_episode_count: 15,
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    },
+    {
+      sourceId: 'KP_IRON_BLOOD_HOUND',
+      title: '철혈검가 사냥개의 회귀',
+      author_story: '레고밟았어',
+      author_art: '스튜디오 이너스',
+      summary:
+        '가문을 위해 충성을 바쳤으나 모함으로 처형당한 바스커빌 가문의 사냥개 비키르. 과거로 회귀해 배신자들을 향한 치밀한 복수를 시작한다.',
+      age_rating: '15세 이용가',
+      avg_rating: 4.92,
+      review_count: 1490,
+      platform_rank: 7,
+      rank_badge: '카카오페이지 인기작',
+      popularity_score: 974,
+      ogSourceUrl: 'https://page.kakao.com/content/61614855',
+      fallbackCover: '',
+      officialTags: ['판타지', '회귀', '복수', '검술', '사이다'],
+      platforms: [
+        {
+          platform: 'KAKAO_PAGE',
+          outlink_url: 'https://page.kakao.com/content/61614855',
+          serial_days: ['SUN'],
+          status: '연재중',
+          latest_episode: 105,
+          free_episode_count: 10,
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    },
+    {
+      sourceId: 'KP_DEBUT_OR_DIE',
+      title: '데뷔 못 하면 죽는 병 걸림',
+      author_story: '백덕수',
+      author_art: '소흔, 장진',
+      summary:
+        '공시생이던 주인공이 낯선 몸에 빙의해 3년 전으로 돌아간 뒤, 데뷔하지 못하면 죽는 상태창을 떠안고 아이돌 서바이벌에 도전하는 성장물.',
+      age_rating: '전체 이용가',
+      avg_rating: 4.95,
+      review_count: 2150,
+      platform_rank: 4,
+      rank_badge: '카카오페이지 밀리언페이지',
+      popularity_score: 982,
+      ogSourceUrl: 'https://page.kakao.com/content/59782511',
+      fallbackCover: '',
+      officialTags: ['판타지', '빙의', '드라마', '성장'],
+      platforms: [
+        {
+          platform: 'KAKAO_PAGE',
+          outlink_url: 'https://page.kakao.com/content/59782511',
+          serial_days: ['TUE'],
+          status: '연재중',
+          latest_episode: 95,
+          free_episode_count: 10,
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    },
+    {
+      sourceId: 'KP_SIREN',
+      title: '세이렌: 악당과 계약 가족이 되었다',
+      author_story: '설이수',
+      author_art: '포야, 생강',
+      summary:
+        '세상에 남은 마지막 세이렌 아리아가 악마에게 영혼을 팔았다는 대공자 로이드와 계약 가족이 되어 서로를 구원하는 로맨스 판타지.',
+      age_rating: '전체 이용가',
+      avg_rating: 4.93,
+      review_count: 1540,
+      platform_rank: 8,
+      rank_badge: '카카오페이지 인기작',
+      popularity_score: 970,
+      ogSourceUrl: 'https://page.kakao.com/content/57860238',
+      fallbackCover: '',
+      officialTags: ['로맨스판타지', '계약결혼', '구원서사', '후회남'],
+      platforms: [
+        {
+          platform: 'KAKAO_PAGE',
+          outlink_url: 'https://page.kakao.com/content/57860238',
+          serial_days: ['MON'],
+          status: '연재중',
+          latest_episode: 130,
+          free_episode_count: 12,
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    },
+    {
+      sourceId: 'KP_RABBIT_PANTHER',
+      title: '토끼와 흑표범의 공생관계',
+      author_story: '야식먹는중',
+      author_art: '사담',
+      summary:
+        '인간화를 못 해 흑표범 영토에 버려진 새끼 토끼 비비가 무시무시한 흑표범 대공자 아힌의 품에서 살아남기 위해 펼치는 맹수 소굴 생존 로맨스.',
+      age_rating: '전체 이용가',
+      avg_rating: 4.92,
+      review_count: 1420,
+      platform_rank: 9,
+      rank_badge: '카카오페이지 인기작',
+      popularity_score: 968,
+      ogSourceUrl: 'https://page.kakao.com/content/57095432',
+      fallbackCover: '',
+      officialTags: ['로맨스판타지', '집착', '일상', '힐링'],
+      platforms: [
+        {
+          platform: 'KAKAO_PAGE',
+          outlink_url: 'https://page.kakao.com/content/57095432',
+          serial_days: ['FRI'],
+          status: '연재중',
+          latest_episode: 148,
+          free_episode_count: 12,
+          last_updated_at: SYNC_DATE_STR
         }
       ]
     },
@@ -1410,16 +1623,31 @@ async function getMultiPlatformCatalog() {
 
   const results = await mapConcurrent(seeds, 4, async (item) => {
     let coverUrl = item.fallbackCover;
-    if (item.ogSourceUrl.includes('lezhin.com')) {
+    let summaryText = item.summary;
+    const kwIdMatch = item.ogSourceUrl.includes('webtoon.kakao.com/content/')
+      ? item.ogSourceUrl.match(/\/(\d+)(?:$|\?)/)?.[1]
+      : '';
+
+    if (kwIdMatch) {
+      const dec = await fetchKwDecorator(kwIdMatch);
+      coverUrl = dec.cover || item.fallbackCover;
+      if (dec.synopsis && dec.synopsis.length > 15) {
+        summaryText = dec.synopsis;
+      }
+    } else if (item.ogSourceUrl.includes('lezhin.com')) {
       const og = await fetchOgMeta(item.ogSourceUrl, item.fallbackCover, item.summary);
       coverUrl = (og.cover || item.fallbackCover).replace('/wide.jpg', '/tall.jpg');
     } else {
       const og = await fetchOgMeta(item.ogSourceUrl, item.fallbackCover, item.summary);
       coverUrl = og.cover || item.fallbackCover;
+      if (og.desc && og.desc.length > 20 && !item.ogSourceUrl.includes('page.kakao.com')) {
+        summaryText = og.desc;
+      }
     }
 
     return {
       ...item,
+      summary: summaryText,
       detailLoaded: true,
       preDownloadCover: true,
       platform_rank: item.platform_rank || 5,
@@ -1470,6 +1698,11 @@ function mergeAndDeduplicate(rawList) {
       if (item.preDownloadCover && !existing.preDownloadCover) {
         existing.thumbnail_url = item.thumbnail_url;
         existing.preDownloadCover = true;
+        existing.bg_url = null;
+        existing.bg_color = null;
+      } else if (!existing.preDownloadCover && !existing.bg_url && item.bg_url) {
+        existing.bg_url = item.bg_url;
+        existing.bg_color = item.bg_color || existing.bg_color || null;
       }
       if ((item.popularity_score || 0) > (existing.popularity_score || 0)) {
         existing.popularity_score = item.popularity_score;
@@ -1505,6 +1738,12 @@ async function runSync() {
 
   const coversDir = path.join(PROJECT_ROOT, 'covers');
   await fs.mkdir(coversDir, { recursive: true });
+  const existingCoverFiles = await fs.readdir(coversDir).catch(() => []);
+  await Promise.all(
+    existingCoverFiles
+      .filter((name) => /^cover_\d+\.(jpg|jpeg|png|webp)$/i.test(name))
+      .map((name) => fs.unlink(path.join(coversDir, name)).catch(() => {}))
+  );
 
   const preDownloadTargets = mergedList
     .map((item, index) => ({ item, currentId: 101 + index }))
@@ -1516,6 +1755,9 @@ async function runSync() {
 
   const localUrlById = new Map();
   await mapConcurrent(preDownloadTargets, 8, async ({ item, currentId }) => {
+    if (!item.thumbnail_url || isGenericPlaceholderCover(item.thumbnail_url)) {
+      return;
+    }
     try {
       const referer = item.thumbnail_url.includes('pstatic.net')
         ? 'https://comic.naver.com/'
@@ -1523,7 +1765,9 @@ async function runSync() {
           ? 'https://ridibooks.com/'
           : item.thumbnail_url.includes('lezhin.com')
             ? 'https://www.lezhin.com/'
-            : 'https://webtoon.kakao.com/';
+            : item.thumbnail_url.includes('page.kakao')
+              ? 'https://page.kakao.com/'
+              : 'https://webtoon.kakao.com/';
       const imgRes = await fetch(item.thumbnail_url, {
         headers: {
           'User-Agent': USER_AGENT,
@@ -1532,7 +1776,9 @@ async function runSync() {
       });
       if (imgRes.ok) {
         const buf = Buffer.from(await imgRes.arrayBuffer());
-        if (buf.length > 500) {
+        const isSuspiciousKakaoPlaceholder =
+          (item.thumbnail_url.includes('kakao') && buf.length === 6638) || buf.length <= 500;
+        if (!isSuspiciousKakaoPlaceholder) {
           const fileName = `cover_${currentId}.jpg`;
           await fs.writeFile(path.join(coversDir, fileName), buf);
           localUrlById.set(currentId, `./covers/${fileName}`);
@@ -1552,6 +1798,7 @@ async function runSync() {
     const item = mergedList[index];
     const currentId = 101 + index;
     const tagIds = extractTagIds(item.title, item.summary, item.officialTags);
+    const hasLocalCover = localUrlById.has(currentId);
     const finalThumb = localUrlById.get(currentId) || item.thumbnail_url;
 
     const isAdultWork = Boolean(item.is_adult || item.age_rating === '19세 이용가');
@@ -1566,6 +1813,12 @@ async function runSync() {
       avg_rating: item.avg_rating,
       review_count: item.review_count,
       thumbnail_url: finalThumb,
+      ...(hasLocalCover || !item.bg_url
+        ? {}
+        : {
+            bg_url: item.bg_url,
+            ...(item.bg_color ? { bg_color: item.bg_color } : {})
+          }),
       official_tags: (item.officialTags || []).slice(0, 6),
       platform_rank: item.platform_rank || 99,
       rank_badge: item.rank_badge || '실시간 연재',
@@ -1704,7 +1957,7 @@ async function runSync() {
       preferred_platform: pf ? pf.platform : 'NAVER',
       watch_status: 'READING',
       last_read_episode: Math.max(1, maxEp - (idx === 3 ? 0 : idx + 2)),
-      updated_at: '2026-10-28'
+      updated_at: SYNC_DATE_STR
     };
   });
 

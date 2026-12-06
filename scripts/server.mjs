@@ -545,11 +545,35 @@ async function handleCommunityApi(req, parsedUrl, res) {
   sendJson(res, 400, { error: 'Invalid community API call' });
 }
 
+function isGenericPlaceholderCover(url) {
+  return !url || url.includes('shared/ogImage') || url.includes('default_thumb');
+}
+
+function ensureKakaoExt(rawUrl, defaultExt = '.webp') {
+  if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.toLowerCase().endsWith('kakaopagecdn.com')) {
+      if (!/\.(jpg|jpeg|png|webp)$/i.test(parsed.pathname)) {
+        parsed.pathname = `${parsed.pathname}${defaultExt}`;
+        return parsed.toString();
+      }
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return rawUrl;
+}
+
 async function handleCoverProxy(reqUrl, res) {
   await fs.mkdir(CACHE_DIR, { recursive: true });
   const rawImgUrl = reqUrl.searchParams.get('url') || '';
   const kwPageUrl = reqUrl.searchParams.get('kwUrl') || '';
+  const kwIdParam = reqUrl.searchParams.get('kwId') || '';
   const fallbackUrl = reqUrl.searchParams.get('fallback') || '';
+  const kwId =
+    (/^\d+$/.test(kwIdParam) ? kwIdParam : '') ||
+    (kwPageUrl.match(/\/(\d+)(?:$|\?)/)?.[1] || '');
 
   if (
     (rawImgUrl && !isAllowedUpstreamUrl(rawImgUrl)) ||
@@ -561,7 +585,7 @@ async function handleCoverProxy(reqUrl, res) {
     return;
   }
 
-  const seed = rawImgUrl || kwPageUrl || fallbackUrl;
+  const seed = (kwId ? `kw:${kwId}` : '') || rawImgUrl || kwPageUrl || fallbackUrl;
   if (!seed) {
     res.writeHead(404);
     res.end('Cover URL Missing');
@@ -573,21 +597,52 @@ async function handleCoverProxy(reqUrl, res) {
 
   if (existsSync(cachedFile)) {
     const buf = await fs.readFile(cachedFile);
-    res.writeHead(200, {
-      'Content-Type': 'image/jpeg',
-      'Cache-Control': 'public, max-age=604800'
-    });
-    res.end(buf);
-    return;
+    if (buf.length !== 6638 && buf.length > 500) {
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'public, max-age=604800'
+      });
+      res.end(buf);
+      return;
+    }
   }
 
-  let targetImgUrl = rawImgUrl;
+  let targetImgUrl = '';
+
+  if (kwId && /^\d+$/.test(kwId)) {
+    try {
+      const decRes = await fetch(
+        `https://gateway-kw.kakao.com/decorator/v2/decorator/contents/${encodeURIComponent(kwId)}`,
+        {
+          headers: {
+            'User-Agent': USER_AGENT,
+            'Accept-Language': 'ko'
+          }
+        }
+      );
+      if (decRes.ok) {
+        const decJson = await decRes.json();
+        const rawDecCover =
+          decJson?.data?.sharingThumbnailImage || decJson?.data?.thumbnailImage || '';
+        const candidate = ensureKakaoExt(rawDecCover, '.jpg');
+        if (
+          candidate &&
+          isAllowedUpstreamUrl(candidate) &&
+          !isGenericPlaceholderCover(candidate)
+        ) {
+          targetImgUrl = candidate;
+        }
+      }
+    } catch {
+      // fallback below
+    }
+  }
 
   if (!targetImgUrl && kwPageUrl) {
     try {
       const pageRes = await fetch(kwPageUrl, {
         headers: {
-          'User-Agent': USER_AGENT,
+          'User-Agent': 'facebookexternalhit/1.1',
           'Accept-Language': 'ko-KR,ko;q=0.9'
         }
       });
@@ -597,8 +652,11 @@ async function handleCoverProxy(reqUrl, res) {
           html.match(/property="og:image"\s+content="([^"]+)"/)?.[1] ||
           html.match(/content="([^"]+)"\s+property="og:image"/)?.[1];
         if (ogImg) {
-          const cleanedOg = ogImg.replace(/#.*$/, '');
-          if (isAllowedUpstreamUrl(cleanedOg)) {
+          const cleanedOg = ensureKakaoExt(
+            ogImg.replace(/&amp;/g, '&').replace(/#.*$/, ''),
+            '.jpg'
+          );
+          if (isAllowedUpstreamUrl(cleanedOg) && !isGenericPlaceholderCover(cleanedOg)) {
             targetImgUrl = cleanedOg;
           }
         }
@@ -609,10 +667,14 @@ async function handleCoverProxy(reqUrl, res) {
   }
 
   if (!targetImgUrl) {
-    targetImgUrl = fallbackUrl;
+    targetImgUrl = ensureKakaoExt(rawImgUrl || fallbackUrl, '.webp');
   }
 
-  if (!targetImgUrl || !isAllowedUpstreamUrl(targetImgUrl)) {
+  if (
+    !targetImgUrl ||
+    !isAllowedUpstreamUrl(targetImgUrl) ||
+    isGenericPlaceholderCover(targetImgUrl)
+  ) {
     res.writeHead(404);
     res.end('Cover URL Missing');
     return;
@@ -640,9 +702,13 @@ async function handleCoverProxy(reqUrl, res) {
   }
 
   const buf = Buffer.from(await imgRes.arrayBuffer());
-  if (buf.length > 500) {
-    await fs.writeFile(cachedFile, buf).catch(() => {});
+  if ((targetImgUrl.includes('kakao') && buf.length === 6638) || buf.length <= 500) {
+    res.writeHead(404);
+    res.end('Invalid Placeholder Cover');
+    return;
   }
+
+  await fs.writeFile(cachedFile, buf).catch(() => {});
 
   res.writeHead(200, {
     'Content-Type': imgRes.headers.get('content-type') || 'image/jpeg',
@@ -706,6 +772,29 @@ async function handleLiveDetail(reqUrl, res) {
     const host = new URL(targetUrl).hostname.toLowerCase();
     const isLezhin = host === 'lezhin.com' || host.endsWith('.lezhin.com');
 
+    if (!isLezhin && platform === 'KAKAO_WEBTOON') {
+      const kwId = targetUrl.match(/\/(\d+)(?:$|\?)/)?.[1] || '';
+      if (kwId) {
+        const decRes = await fetch(
+          `https://gateway-kw.kakao.com/decorator/v2/decorator/contents/${encodeURIComponent(kwId)}`,
+          {
+            headers: {
+              'User-Agent': USER_AGENT,
+              'Accept-Language': 'ko'
+            }
+          }
+        );
+        if (decRes.ok) {
+          const decJson = await decRes.json();
+          const synopsis = cleanSynopsis(decJson?.data?.synopsis || '');
+          if (synopsis) {
+            sendJson(res, 200, { summary: synopsis });
+            return;
+          }
+        }
+      }
+    }
+
     const pageRes = await fetch(targetUrl, {
       headers: isLezhin
         ? {
@@ -716,7 +805,7 @@ async function handleLiveDetail(reqUrl, res) {
             'User-Agent': 'Mozilla/5.0'
           }
         : {
-            'User-Agent': USER_AGENT,
+            'User-Agent': 'facebookexternalhit/1.1',
             'Accept-Language': 'ko-KR,ko;q=0.9'
           }
     });
