@@ -315,6 +315,7 @@
                 class="receipt-rec-thumb ${appBridge.getAdultBlurClass(w)}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
+                onerror="this.onerror=null;this.src='./icon.svg';"
                 data-receipt-open-work="${w.id}"
               />
               <div style="min-width: 0; flex: 1;" data-receipt-open-work="${w.id}">
@@ -752,6 +753,7 @@
                 class="taste-pick-thumb ${appBridge.getAdultBlurClass(w)}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
+                onerror="this.onerror=null;this.src='./icon.svg';"
               />
               <div class="taste-pick-meta">
                 <strong class="taste-pick-title">${escapeHtml(w.title)}</strong>

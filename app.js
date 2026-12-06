@@ -14,6 +14,9 @@
   const PAGE_SIZE = 24;
   const API_ORIGIN =
     window.location.protocol === 'file:' ? 'http://localhost:4173' : '';
+  const IS_STATIC_GITHUB_PAGES =
+    typeof window !== 'undefined' &&
+    window.location.hostname.endsWith('.github.io');
 
   const STORAGE_KEYS = {
     LIBRARY: 'toonindex_user_library_v1',
@@ -26,6 +29,7 @@
     BLUR_ADULT: 'toonindex_blur_adult_v1',
     AGE_VERIFIED: 'toonindex_age_verified_v1',
     BACKUP_CODE: 'toonindex_backup_code_v1',
+    LOCAL_BACKUPS: 'toonindex_local_backups_v1',
     REVIEW_TOKENS: 'toonindex_review_tokens_v1'
   };
 
@@ -219,6 +223,7 @@
 
   // 서버 공용 커뮤니티 스토어(/api/community)와 동기화
   async function syncCommunityFromServer() {
+    if (IS_STATIC_GITHUB_PAGES) return;
     try {
       const res = await fetch(`${API_ORIGIN}/api/community`);
       if (!res.ok) return;
@@ -300,7 +305,7 @@
   };
 
   function sendOutlinkBeacon(webtoonId, platformCode) {
-    if (!webtoonId || !platformCode) return;
+    if (!webtoonId || !platformCode || IS_STATIC_GITHUB_PAGES) return;
     const payload = JSON.stringify({
       webtoon_id: Number(webtoonId),
       platform: String(platformCode)
@@ -377,8 +382,23 @@
   }
 
   function getCoverSrc(rawUrl) {
-    if (!rawUrl) return '';
+    if (!rawUrl) return './icon.svg';
     if (rawUrl.startsWith('/api/cover')) {
+      if (IS_STATIC_GITHUB_PAGES) {
+        try {
+          const parsed = new URL(rawUrl, window.location.origin);
+          const directUrl =
+            parsed.searchParams.get('url') ||
+            parsed.searchParams.get('fallback') ||
+            '';
+          if (directUrl.startsWith('https://')) {
+            return directUrl;
+          }
+        } catch {
+          // fallback below
+        }
+        return './icon.svg';
+      }
       return `${API_ORIGIN}${rawUrl}`;
     }
     const sep = rawUrl.includes('?') ? '&' : '?';
@@ -607,6 +627,7 @@
                 class="poster-cover-img ${getAdultBlurClass(w)}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
+                onerror="this.onerror=null;this.src='./icon.svg';"
               />
             </div>
 
@@ -743,6 +764,7 @@
               alt="${escapeHtml(w.title)}"
               class="library-thumb ${getAdultBlurClass(w)}"
               referrerpolicy="no-referrer"
+              onerror="this.onerror=null;this.src='./icon.svg';"
               data-open-modal="${w.id}"
             />
             <div class="library-card-body">
@@ -925,6 +947,7 @@
                 class="library-thumb ${getAdultBlurClass(w)}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
+                onerror="this.onerror=null;this.src='./icon.svg';"
                 data-open-modal="${w.id}"
               />
               <div style="min-width: 0;">
@@ -978,6 +1001,7 @@
                 class="library-thumb ${getAdultBlurClass(w)}"
                 referrerpolicy="no-referrer"
                 loading="lazy"
+                onerror="this.onerror=null;this.src='./icon.svg';"
                 data-open-modal="${w.id}"
               />
               <div class="library-card-body">
@@ -1067,6 +1091,7 @@
                   class="feed-work-thumb ${getAdultBlurClass(w)}"
                   referrerpolicy="no-referrer"
                   loading="lazy"
+                  onerror="this.onerror=null;this.src='./icon.svg';"
                 />
                 <div style="min-width: 0; flex: 1;">
                   <div style="font-size: 13.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
@@ -1124,7 +1149,7 @@
   // 4. Detail Modal + Tag Voting + Share Deep Link + Affiliate Outlinks
   // ============================================================================
   async function hydrateWebtoonDetailIfNeeded(w) {
-    if (!w || w.detailLoaded || w._hydrating) return;
+    if (!w || w.detailLoaded || w._hydrating || IS_STATIC_GITHUB_PAGES) return;
     w._hydrating = true;
 
     try {
@@ -1229,7 +1254,7 @@
     const modalBody = document.getElementById('modalBodyContent');
     modalBody.innerHTML = `
       <div class="dialog-hero">
-        <img src="${escapeHtml(getCoverSrc(w.thumbnail_url))}" alt="${escapeHtml(w.title)}" class="dialog-cover ${getAdultBlurClass(w)}" referrerpolicy="no-referrer" />
+        <img src="${escapeHtml(getCoverSrc(w.thumbnail_url))}" alt="${escapeHtml(w.title)}" class="dialog-cover ${getAdultBlurClass(w)}" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='./icon.svg';" />
         <div style="min-width: 0; padding-right: 28px;">
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 6px;">
             ${isAdult ? '<span class="age-19-chip">19세 이용가</span>' : ''}
@@ -1521,38 +1546,7 @@
         is_spoiler: isSpoiler
       };
 
-      try {
-        const res = await fetch(`${API_ORIGIN}/api/reviews`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(draftPayload)
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          showToast(data.error || '한줄평을 등록할 수 없습니다.');
-          if (submitBtn) submitBtn.disabled = false;
-          return;
-        }
-
-        const savedReview = data.review || {
-          id: Date.now(),
-          ...draftPayload,
-          is_custom: true,
-          like_count: 1,
-          created_at: getTodayDateString()
-        };
-
-        if (data.author_token) {
-          reviewTokens[savedReview.id] = data.author_token;
-          saveReviewTokensToStorage();
-        }
-
-        db.reviews.unshift(savedReview);
-        recalculateWebtoonRating(w.id);
-        saveReviewsToStorage();
-      } catch {
-        // 오프라인 또는 file:// 단독 실행 시 로컬 전용 저장 폴백
+      const saveOfflineReview = () => {
         const offlineReview = {
           id: Date.now(),
           ...draftPayload,
@@ -1564,6 +1558,49 @@
         db.reviews.unshift(offlineReview);
         recalculateWebtoonRating(w.id);
         saveReviewsToStorage();
+      };
+
+      if (IS_STATIC_GITHUB_PAGES) {
+        saveOfflineReview();
+      } else {
+        try {
+          const res = await fetch(`${API_ORIGIN}/api/reviews`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(draftPayload)
+          });
+
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (!data.error && (res.status === 404 || res.status === 405 || res.status === 501)) {
+              saveOfflineReview();
+            } else {
+              showToast(data.error || '한줄평을 등록할 수 없습니다.');
+              if (submitBtn) submitBtn.disabled = false;
+              return;
+            }
+          } else {
+            const savedReview = data.review || {
+              id: Date.now(),
+              ...draftPayload,
+              is_custom: true,
+              like_count: 1,
+              created_at: getTodayDateString()
+            };
+
+            if (data.author_token) {
+              reviewTokens[savedReview.id] = data.author_token;
+              saveReviewTokensToStorage();
+            }
+
+            db.reviews.unshift(savedReview);
+            recalculateWebtoonRating(w.id);
+            saveReviewsToStorage();
+          }
+        } catch {
+          // 오프라인 또는 file:// 단독 실행 시 로컬 전용 저장 폴백
+          saveOfflineReview();
+        }
       }
 
       showToast('한줄평이 저장되었습니다.');
@@ -1609,11 +1646,13 @@
     saveCustomTagsToStorage();
     rebuildIndexes();
 
-    fetch(`${API_ORIGIN}/api/tags`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ webtoon_id: webtoonId, tag_id: tagId })
-    }).catch(() => {});
+    if (!IS_STATIC_GITHUB_PAGES) {
+      fetch(`${API_ORIGIN}/api/tags`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webtoon_id: webtoonId, tag_id: tagId })
+      }).catch(() => {});
+    }
 
     openDetailModal(webtoonId);
     renderWebtoonGrid();
@@ -1955,9 +1994,55 @@
       });
     }
 
+    function saveLocalLibraryBackup(existingCode) {
+      const store = safeReadStorage(STORAGE_KEYS.LOCAL_BACKUPS, {});
+      let code = String(existingCode || '').trim().toUpperCase();
+      if (!/^TK-[A-Z0-9]{6,10}$/.test(code)) {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        let rand = '';
+        for (let i = 0; i < 8; i++) {
+          rand += chars[Math.floor(Math.random() * chars.length)];
+        }
+        code = `TK-${rand}`;
+      }
+      store[code] = db.user_library;
+      safeWriteStorage(STORAGE_KEYS.LOCAL_BACKUPS, store);
+      return code;
+    }
+
+    function applyRestoredLibrary(items, code) {
+      db.user_library = items.filter((item) =>
+        webtoonById.has(Number(item.webtoon_id))
+      );
+      state.backupCode = code;
+      safeWriteStorage(STORAGE_KEYS.BACKUP_CODE, state.backupCode);
+      saveLibraryToStorage();
+      renderLibraryTab();
+      renderWebtoonGrid();
+      renderCurationTab();
+    }
+
     const issueBackupBtn = document.getElementById('issueBackupCodeBtn');
     if (issueBackupBtn) {
       issueBackupBtn.addEventListener('click', async () => {
+        const finishLocalBackup = async () => {
+          const localCode = saveLocalLibraryBackup(state.backupCode);
+          state.backupCode = localCode;
+          safeWriteStorage(STORAGE_KEYS.BACKUP_CODE, localCode);
+          renderLibraryTab();
+          try {
+            await navigator.clipboard.writeText(localCode);
+          } catch {
+            // ignore clipboard error
+          }
+          showToast(`로컬 백업 코드(${localCode})가 이 브라우저에 저장·복사되었습니다.`);
+        };
+
+        if (IS_STATIC_GITHUB_PAGES) {
+          await finishLocalBackup();
+          return;
+        }
+
         try {
           const res = await fetch(`${API_ORIGIN}/api/library-backup`, {
             method: 'POST',
@@ -1981,7 +2066,7 @@
             showToast(`서재 백업 코드(${data.code})가 발급·복사되었습니다.`);
           }
         } catch {
-          showToast('백업 코드 발급 중 오류가 발생했습니다.');
+          await finishLocalBackup();
         }
       });
     }
@@ -1995,61 +2080,93 @@
           showToast('불러올 백업 코드(예: TK-A1B2C3D4)를 입력해 주세요.');
           return;
         }
+
+        const tryRestoreLocal = () => {
+          const localStore = safeReadStorage(STORAGE_KEYS.LOCAL_BACKUPS, {});
+          const localEntry = localStore[rawCode];
+          if (Array.isArray(localEntry)) {
+            applyRestoredLibrary(localEntry, rawCode);
+            showToast(`로컬 백업에서 서재(${db.user_library.length}편)가 복원되었습니다.`);
+            return true;
+          }
+          return false;
+        };
+
+        if (IS_STATIC_GITHUB_PAGES) {
+          if (!tryRestoreLocal()) {
+            showToast('해당 백업 코드를 찾을 수 없습니다.');
+          }
+          return;
+        }
+
         try {
           const res = await fetch(
             `${API_ORIGIN}/api/library-backup?code=${encodeURIComponent(rawCode)}`
           );
           if (!res.ok) {
-            showToast('해당 백업 코드를 찾을 수 없습니다.');
+            if (!tryRestoreLocal()) {
+              showToast('해당 백업 코드를 찾을 수 없습니다.');
+            }
             return;
           }
           const data = await res.json();
           if (Array.isArray(data.user_library)) {
-            db.user_library = data.user_library.filter((item) =>
-              webtoonById.has(Number(item.webtoon_id))
-            );
-            state.backupCode = data.code || rawCode;
-            safeWriteStorage(STORAGE_KEYS.BACKUP_CODE, state.backupCode);
-            saveLibraryToStorage();
-            renderLibraryTab();
-            renderWebtoonGrid();
-            renderCurationTab();
+            applyRestoredLibrary(data.user_library, data.code || rawCode);
             showToast(`서재(${db.user_library.length}편)가 복원되었습니다.`);
           }
         } catch {
-          showToast('서재 복원 중 오류가 발생했습니다.');
+          if (!tryRestoreLocal()) {
+            showToast('해당 백업 코드를 찾을 수 없습니다.');
+          }
         }
       });
     }
 
-    fetch(`${API_ORIGIN}/api/status`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((status) => {
-        if (!status) return;
-        if (status.strict_youth_protection) {
-          state.strictYouthProtection = true;
-          state.blurAdultCovers = true;
-          renderTagFilterChips();
-          renderWebtoonGrid();
-          renderLibraryTab();
-          renderCurationTab();
-        }
-        if (status.contact_email) {
-          state.contactEmail = String(status.contact_email);
-        }
-        if (status.affiliate_partners) {
-          state.affiliatePartners = {
-            ridi: status.affiliate_partners.ridi || '',
-            kyobo: status.affiliate_partners.kyobo || ''
-          };
-        }
-        const statusEl = document.getElementById('serverSyncStatusText');
-        if (statusEl && status.synced_at) {
-          const dateStr = status.synced_at.slice(0, 16).replace('T', ' ');
-          statusEl.textContent = `자동 동기화 가동 중 (12시간 주기 · 최근 갱신 ${dateStr})`;
-        }
-      })
-      .catch(() => {});
+    const applyOfflineStatusBanner = () => {
+      const statusEl = document.getElementById('serverSyncStatusText');
+      if (statusEl && SYNCED_AT) {
+        const dateStr = String(SYNCED_AT).slice(0, 16).replace('T', ' ');
+        statusEl.textContent = `정적 카탈로그 모드 (최근 동기화 ${dateStr})`;
+      }
+    };
+
+    if (IS_STATIC_GITHUB_PAGES) {
+      applyOfflineStatusBanner();
+    } else {
+      fetch(`${API_ORIGIN}/api/status`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((status) => {
+          if (!status) {
+            applyOfflineStatusBanner();
+            return;
+          }
+          if (status.strict_youth_protection) {
+            state.strictYouthProtection = true;
+            state.blurAdultCovers = true;
+            renderTagFilterChips();
+            renderWebtoonGrid();
+            renderLibraryTab();
+            renderCurationTab();
+          }
+          if (status.contact_email) {
+            state.contactEmail = String(status.contact_email);
+          }
+          if (status.affiliate_partners) {
+            state.affiliatePartners = {
+              ridi: status.affiliate_partners.ridi || '',
+              kyobo: status.affiliate_partners.kyobo || ''
+            };
+          }
+          const statusEl = document.getElementById('serverSyncStatusText');
+          if (statusEl && status.synced_at) {
+            const dateStr = status.synced_at.slice(0, 16).replace('T', ' ');
+            statusEl.textContent = `자동 동기화 가동 중 (12시간 주기 · 최근 갱신 ${dateStr})`;
+          }
+        })
+        .catch(() => {
+          applyOfflineStatusBanner();
+        });
+    }
 
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -2276,11 +2393,13 @@
           saveLikedReviewsToStorage();
           saveReviewsToStorage();
 
-          fetch(`${API_ORIGIN}/api/reviews/like`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ review_id: reviewId, delta })
-          }).catch(() => {});
+          if (!IS_STATIC_GITHUB_PAGES) {
+            fetch(`${API_ORIGIN}/api/reviews/like`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ review_id: reviewId, delta })
+            }).catch(() => {});
+          }
 
           renderCurationTab();
           if (state.currentModalWebtoonId === review.webtoon_id) {
@@ -2299,13 +2418,13 @@
           const webtoonId = targetReview.webtoon_id;
           const token = reviewTokens[reviewId] || '';
 
-          if (!targetReview.local_only && token) {
+          if (!IS_STATIC_GITHUB_PAGES && !targetReview.local_only && token) {
             fetch(`${API_ORIGIN}/api/reviews?id=${encodeURIComponent(reviewId)}`, {
               method: 'DELETE',
               headers: { 'X-Review-Token': token }
             })
               .then(async (res) => {
-                if (!res.ok && res.status !== 404) {
+                if (!res.ok && res.status !== 404 && res.status !== 405) {
                   const err = await res.json().catch(() => ({}));
                   showToast(err.error || '삭제 권한이 없습니다.');
                   return;
@@ -2421,6 +2540,10 @@
         const reviewId = Number(reportRevBtn.dataset.reportReview);
         const targetReview = db.reviews.find((r) => r.id === reviewId);
         if (targetReview) {
+          if (IS_STATIC_GITHUB_PAGES) {
+            showToast('신고 기능은 실시간 서버 환경에서만 지원됩니다.');
+            return;
+          }
           fetch(`${API_ORIGIN}/api/reviews/report`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toonindex-shell-v3';
+const CACHE_NAME = 'toonindex-shell-v4';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -45,6 +45,7 @@ self.addEventListener('fetch', (event) => {
   if (
     req.mode === 'navigate' ||
     url.pathname === '/' ||
+    url.pathname.endsWith('/') ||
     url.pathname.endsWith('/index.html') ||
     url.pathname.endsWith('/data.js')
   ) {
