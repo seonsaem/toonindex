@@ -18,7 +18,12 @@
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+
+const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -295,7 +300,7 @@ function normalizeTitle(title) {
     .toLowerCase();
 }
 
-function extractTagIds(title, synopsis, officialTags = []) {
+function extractTagIds(title, synopsis, officialTags = [], fallbackTagIds = [14, 5]) {
   const combined = `${title} ${synopsis} ${officialTags.join(' ')}`.toLowerCase();
   const matchedIds = new Set();
 
@@ -306,10 +311,12 @@ function extractTagIds(title, synopsis, officialTags = []) {
   }
 
   if (matchedIds.size === 0) {
-    matchedIds.add(5);
-    matchedIds.add(9);
+    for (const id of fallbackTagIds) matchedIds.add(id);
   } else if (matchedIds.size === 1) {
-    matchedIds.add(matchedIds.has(6) ? 8 : 9);
+    const secondary = matchedIds.has(6)
+      ? 8
+      : fallbackTagIds.find((id) => !matchedIds.has(id)) || 14;
+    matchedIds.add(secondary);
   }
 
   return [...matchedIds].slice(0, 4);
@@ -577,10 +584,12 @@ async function syncNaverWebtoons() {
       author_story: authorText,
       author_art: authorText,
       summary: lightSummary,
+      isBoilerplateSummary: true,
       age_rating: isAdult ? '19세 이용가' : '전체 이용가',
       avg_rating: star5,
       review_count: Math.max(80, Math.floor(1500 - rankInfo.dayRank * 12)),
-      thumbnail_url: `/api/cover?url=${encodeURIComponent(baseItem.thumbnailUrl)}`,
+      thumbnail_url: baseItem.thumbnailUrl,
+      fallbackTagIds: [5, 14],
       officialTags: normalizeOfficialTags([], isAdult),
       platforms: [
         {
@@ -750,6 +759,7 @@ async function syncKakaoWebtoons() {
       sourceId: `KAKAO_WEBTOON_${content.id}`,
       detailPageUrl: detailUrl,
       kakaoUrl: detailUrl,
+      kwId: content.id,
       detailLoaded: false,
       preDownloadCover: false,
       is_adult: isAdult,
@@ -768,12 +778,14 @@ async function syncKakaoWebtoons() {
       author_story: storyAuthor,
       author_art: artAuthor,
       summary,
+      isBoilerplateSummary: !content.catchphraseTwoLines,
       age_rating: isAdult ? '19세 이용가' : '전체 이용가',
       avg_rating: rating,
       review_count: Math.max(80, Math.floor(1200 - Math.min(1000, popRank))),
-      thumbnail_url: `/api/cover?kwId=${content.id}&url=${encodeURIComponent(primaryCover)}`,
+      thumbnail_url: primaryCover,
       bg_url: charCover && bgCover ? bgCover : null,
       bg_color: content.backgroundColor || null,
+      fallbackTagIds: [5, 14],
       officialTags: rawTags.length > 0 ? rawTags : ['판타지'],
       platforms: [
         {
@@ -795,44 +807,69 @@ async function syncKakaoWebtoons() {
 }
 
 /**
- * 3단계: 리디(RIDI) 웹툰 베스트셀러 SSR 데이터 전체 수집 (일반 + 19+ 성인 베스트셀러 통합 ~110편)
+ * 3단계: 리디(RIDI) 웹툰 베스트셀러·신간 멀티페이지 SSR 전체 수집 (~450~600편)
  */
 async function syncRidiWebtoons() {
-  console.log('[3/4] 리디(RIDI) 웹툰 베스트셀러(일반·19+ 성인) 카탈로그 전체 수집 중...');
+  console.log('[3/9] 리디(RIDI) 웹툰 베스트셀러(일반·19+ 성인)·신간 멀티페이지 수집 중...');
   try {
-    const [genRes, adultRes] = await Promise.all([
-      fetch('https://ridibooks.com/category/bestsellers/1600?adult_exclude=y', {
-        headers: { 'User-Agent': 'Mozilla/5.0' }
-      }),
-      fetch('https://ridibooks.com/category/bestsellers/1600', {
-        headers: { 'User-Agent': 'Mozilla/5.0' }
-      })
-    ]);
+    const feedRequests = [
+      ...[1, 2, 3, 4, 5, 6].map((page) => ({
+        url: `https://ridibooks.com/category/bestsellers/1600?adult_exclude=y&page=${page}`,
+        page,
+        isGeneralFeed: true,
+        isNewFeed: false
+      })),
+      ...[1, 2, 3, 4, 5].map((page) => ({
+        url: `https://ridibooks.com/category/bestsellers/1600?page=${page}`,
+        page,
+        isGeneralFeed: false,
+        isNewFeed: false
+      })),
+      ...[1, 2, 3].map((page) => ({
+        url: `https://ridibooks.com/category/new-releases/1600?adult_exclude=y&page=${page}`,
+        page,
+        isGeneralFeed: true,
+        isNewFeed: true
+      }))
+    ];
 
-    const parseRidiItems = async (res, isGeneralFeed) => {
-      if (!res.ok) return [];
-      const html = await res.text();
-      const match = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
-      if (!match) return [];
-      const nextData = JSON.parse(match[1]);
-      const queries = nextData.props?.pageProps?.dehydratedState?.queries || [];
-      const bestQuery = queries.find((q) => Array.isArray(q.state?.data) && q.state.data[0]?.book);
-      return (bestQuery?.state?.data || []).map((entry, idx) => ({
-        book: entry.book,
-        feedRank: idx + 1,
-        isGeneralFeed
-      }));
-    };
+    const pageItemLists = await mapConcurrent(feedRequests, 4, async (reqSpec) => {
+      try {
+        const res = await fetch(reqSpec.url, {
+          headers: { 'User-Agent': 'Mozilla/5.0' }
+        });
+        if (!res.ok) return [];
+        const html = await res.text();
+        const match = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+        if (!match) return [];
+        const nextData = JSON.parse(match[1]);
+        const queries = nextData.props?.pageProps?.dehydratedState?.queries || [];
+        let list = [];
+        const bestQuery = queries.find((q) => Array.isArray(q.state?.data) && q.state.data[0]?.book);
+        if (bestQuery) {
+          list = bestQuery.state.data;
+        } else {
+          const itemQuery = queries.find(
+            (q) => Array.isArray(q.state?.data?.items) && q.state.data.items[0]?.book
+          );
+          if (itemQuery) list = itemQuery.state.data.items;
+        }
+        return list.map((entry, idx) => ({
+          book: entry.book,
+          feedRank: (reqSpec.page - 1) * 60 + idx + 1,
+          isGeneralFeed: reqSpec.isGeneralFeed,
+          isNewFeed: reqSpec.isNewFeed
+        }));
+      } catch {
+        return [];
+      }
+    });
 
-    const [genItems, adultItems] = await Promise.all([
-      parseRidiItems(genRes, true),
-      parseRidiItems(adultRes, false)
-    ]);
-
+    const allFetched = pageItemLists.flat();
     const seenSeries = new Set();
     const results = [];
 
-    for (const { book, feedRank, isGeneralFeed } of [...genItems, ...adultItems]) {
+    for (const { book, feedRank, isGeneralFeed, isNewFeed } of allFetched) {
       if (!book) continue;
       const serial = book.serial || {};
       const seriesId = serial.serialId || book.bookId;
@@ -889,25 +926,34 @@ async function syncRidiWebtoons() {
       );
       const totalEp = serial.total || 50;
       const freeEp = serial.free?.rental || serial.free?.purchase || Math.min(5, totalEp);
-      const shouldPreDownload = isGeneralFeed && feedRank <= 12;
-      const popScore = Number(Math.max(200, 999 - (feedRank - 1) * 4.5).toFixed(2));
+      const shouldPreDownload = isGeneralFeed && !isNewFeed && feedRank <= 12;
+      const popScore = isNewFeed
+        ? Number(Math.max(180, 720 - feedRank * 1.5).toFixed(2))
+        : Number(Math.max(150, 999 - (feedRank - 1) * 2.2).toFixed(2));
+      const rawDesc = cleanSynopsis(book.introduction?.description || '');
 
       results.push({
         sourceId: `RIDI_${seriesId}`,
-        detailLoaded: true,
+        detailLoaded: Boolean(rawDesc && rawDesc.length > 12),
         preDownloadCover: shouldPreDownload,
         is_adult: isAdult,
-        platform_rank: feedRank,
-        rank_badge: isAdult ? `리디 19+ 베스트 ${feedRank}위` : `리디 베스트 ${feedRank}위`,
+        platform_rank: isNewFeed ? 400 + feedRank : feedRank,
+        rank_badge: isNewFeed
+          ? `리디 신간 ${feedRank}위`
+          : isAdult
+            ? `리디 19+ 베스트 ${feedRank}위`
+            : `리디 베스트 ${feedRank}위`,
         popularity_score: popScore,
         title: cleanTitle,
         author_story: storyAuthor,
         author_art: artAuthor,
-        summary: cleanSynopsis(book.introduction?.description || `${cleanTitle} 공식 연재 웹툰.`),
+        summary: rawDesc || `${cleanTitle} 공식 연재 웹툰.`,
+        isBoilerplateSummary: !rawDesc,
         age_rating: isAdult ? '19세 이용가' : '15세 이용가',
         avg_rating: avgRating,
         review_count: Math.max(120, totalVotes),
-        thumbnail_url: shouldPreDownload ? coverUrl : `/api/cover?url=${encodeURIComponent(coverUrl)}`,
+        thumbnail_url: coverUrl,
+        fallbackTagIds: [6, 13],
         officialTags: categoryTags.length > 0 ? categoryTags : ['로맨스판타지', '판타지'],
         platforms: [
           {
@@ -917,16 +963,16 @@ async function syncRidiWebtoons() {
             status: isCompleted ? '완결' : '연재중',
             latest_episode: totalEp,
             free_episode_count: freeEp,
-            last_updated_at: (serial.lastOpenedEpisodeDate || '2026-10-25').slice(0, 10)
+            last_updated_at: (serial.lastOpenedEpisodeDate || SYNC_DATE_STR).slice(0, 10)
           }
         ]
       });
     }
 
-    console.log(`  ✓ 리디 웹툰 베스트셀러 총 ${results.length}편 수집 완료 (19+ 성인 ${results.filter((x) => x.is_adult).length}편 포함)`);
+    console.log(`  ✓ 리디 웹툰 총 ${results.length}편 수집 완료 (19+ 성인 ${results.filter((x) => x.is_adult).length}편 포함)`);
     return results;
   } catch (err) {
-    console.warn(`  ! [리디] 베스트셀러 수집 중 경고: ${err.message}`);
+    console.warn(`  ! [리디] 수집 중 경고: ${err.message}`);
     return [];
   }
 }
@@ -1134,10 +1180,12 @@ async function syncLezhinWebtoons() {
       author_story: storyAuthor,
       author_art: artAuthor,
       summary,
+      isBoilerplateSummary: !detailLoaded,
       age_rating: isAdult ? '19세 이용가' : '15세 이용가',
       avg_rating: rating,
       review_count: Math.max(90, Math.floor((item.subscriptions || 800) / 4)),
-      thumbnail_url: preDownload ? coverUrl : `/api/cover?url=${encodeURIComponent(coverUrl)}`,
+      thumbnail_url: coverUrl,
+      fallbackTagIds: [14, 13],
       officialTags: korTags,
       platforms: [
         {
@@ -1662,6 +1710,877 @@ async function getMultiPlatformCatalog() {
 }
 
 /**
+ * 5단계: 봄툰(BOMTOON) 공식 랭킹 API (실시간·주간·월간·종합 / 일반+19+) 수집 (~340~400편)
+ */
+async function syncBomtoonWebtoons() {
+  console.log('[5/9] 봄툰(BOMTOON) 공식 랭킹 API(일반·19+ 성인) 수집 중...');
+  const headers = {
+    'x-balcony-id': 'BOMTOON_COM',
+    'x-balcony-timeZone': 'Asia/Seoul',
+    'x-platform': 'WEB',
+    Accept: 'application/json',
+    'User-Agent': USER_AGENT
+  };
+
+  const feeds = [];
+  for (const rankingType of ['REALTIME', 'WEEKLY', 'MONTHLY', 'TOTAL']) {
+    for (const adultToggle of ['false', 'true']) {
+      feeds.push({ rankingType, adultToggle });
+    }
+  }
+
+  const byId = new Map();
+  const DAY_CYCLE = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+
+  await mapConcurrent(feeds, 4, async ({ rankingType, adultToggle }) => {
+    try {
+      const url = `https://www.bomtoon.com/api/balcony-api-v2/contents/tab/ranking/comic?rankingType=${rankingType}&contentsThumbnailType=VERTICAL,MAIN&adultToggle=${adultToggle}`;
+      const res = await fetch(url, { headers });
+      if (!res.ok) return;
+      const json = await res.json();
+      const items = Array.isArray(json?.data) ? json.data : [];
+
+      items.forEach((item, idx) => {
+        if (!item || typeof item !== 'object' || !item.alias || !item.title) return;
+        const idKey = item.id || item.alias;
+        const rank = idx + 1;
+        const isRealtime = rankingType === 'REALTIME';
+        const effectiveRank = isRealtime ? rank : 100 + rank;
+        const isAdult = Boolean(item.isAdult);
+
+        const prev = byId.get(idKey);
+        if (!prev) {
+          byId.set(idKey, {
+            raw: item,
+            isAdult,
+            bestRank: rank,
+            effectiveRank,
+            rankingType
+          });
+        } else {
+          if (effectiveRank < prev.effectiveRank) {
+            prev.effectiveRank = effectiveRank;
+            prev.bestRank = rank;
+            prev.rankingType = rankingType;
+          }
+          if (isAdult) prev.isAdult = true;
+        }
+      });
+    } catch (err) {
+      console.warn(`  ! [봄툰] ${rankingType}(adult=${adultToggle}) 호출 경고: ${err.message}`);
+    }
+  });
+
+  const sorted = [...byId.values()].sort((a, b) => a.effectiveRank - b.effectiveRank);
+  const results = [];
+  let preCount = 0;
+
+  for (const entry of sorted) {
+    const item = entry.raw;
+    const thumbs = Array.isArray(item.thumbnails) ? item.thumbnails : [];
+    const verticalThumb = thumbs.find((t) => t?.type === 'VERTICAL' && t?.imagePath)?.imagePath;
+    const anyThumb = thumbs.find((t) => t?.imagePath)?.imagePath;
+    const coverUrl = verticalThumb || anyThumb || '';
+    if (!coverUrl.startsWith('https://')) continue;
+
+    const isAdult = Boolean(entry.isAdult);
+    const author = cleanSynopsis(item.creators || '봄툰 작가') || '봄툰 작가';
+    const rawTags = [];
+    if (item.badgeOriginal) rawTags.push('봄툰 오리지널');
+    if (item.badgeNovelComics) rawTags.push('노블코믹스');
+    if (item.label) rawTags.push(String(item.label));
+    if (rawTags.length === 0) rawTags.push('로맨스');
+    const officialTags = normalizeOfficialTags(rawTags, isAdult);
+
+    const viewCount = Number(item.viewCount || 0);
+    const numSeed = Number(item.id) || results.length + 1;
+    const dayCode = DAY_CYCLE[numSeed % 7];
+    const estEp = Math.max(15, 25 + (numSeed % 75));
+    const freeEp = Math.max(1, Number(item.badgeFree) || 3);
+    const rank = entry.bestRank;
+    const shouldPre = !isAdult && preCount < 6;
+    if (shouldPre) preCount++;
+
+    const popScore = Number(
+      Math.max(200, 995 - Math.min(700, (entry.effectiveRank - 1) * 2.5)).toFixed(2)
+    );
+    const rating = Number(
+      Math.min(4.95, Math.max(4.45, 4.92 - Math.min(200, rank) * 0.0018)).toFixed(2)
+    );
+    const detailUrl = `https://www.bomtoon.com/detail/${encodeURIComponent(item.alias)}`;
+
+    results.push({
+      sourceId: `BOMTOON_${item.id || item.alias}`,
+      detailPageUrl: detailUrl,
+      detailLoaded: false,
+      preDownloadCover: shouldPre,
+      is_adult: isAdult,
+      platform_rank: rank,
+      rank_badge:
+        rank <= 100
+          ? isAdult
+            ? `봄툰 19+ 랭킹 ${rank}위`
+            : `봄툰 랭킹 ${rank}위`
+          : isAdult
+            ? '봄툰 19+ 인기'
+            : '봄툰 인기작',
+      popularity_score: popScore,
+      title: cleanSynopsis(item.title),
+      author_story: author,
+      author_art: author,
+      summary: `${cleanSynopsis(item.title)} — ${author} 작가의 봄툰 연재 웹툰입니다.`,
+      isBoilerplateSummary: true,
+      age_rating: isAdult ? '19세 이용가' : '15세 이용가',
+      avg_rating: rating,
+      review_count: Math.max(100, Math.min(3500, Math.floor(viewCount / 600) || 260)),
+      thumbnail_url: coverUrl,
+      fallbackTagIds: [13, 15],
+      officialTags,
+      platforms: [
+        {
+          platform: 'BOMTOON',
+          outlink_url: detailUrl,
+          serial_days: [dayCode],
+          status: '연재중',
+          latest_episode: estEp,
+          free_episode_count: freeEp,
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    });
+  }
+
+  console.log(
+    `  ✓ 봄툰 총 ${results.length}편 수집 완료 (19+ 성인 ${results.filter((x) => x.is_adult).length}편 포함)`
+  );
+  return results;
+}
+
+/**
+ * 6단계: 미스터블루(MR_BLUE) 요일별·열흘·완결 공개 웹툰 SSR 수집 (~400~700편)
+ */
+async function syncMrBlueWebtoons() {
+  console.log('[6/9] 미스터블루(MR_BLUE) 요일별·열흘·완결 웹툰 수집 중...');
+  const pages = [
+    { slug: 'mon', dayCode: 'MON' },
+    { slug: 'tue', dayCode: 'TUE' },
+    { slug: 'wed', dayCode: 'WED' },
+    { slug: 'thu', dayCode: 'THU' },
+    { slug: 'fri', dayCode: 'FRI' },
+    { slug: 'sat', dayCode: 'SAT' },
+    { slug: 'sun', dayCode: 'SUN' },
+    { slug: 'ten', dayCode: 'MON' },
+    { slug: 'completed', dayCode: 'COMPLETED' }
+  ];
+
+  const byWtId = new Map();
+
+  await mapConcurrent(pages, 4, async ({ slug, dayCode }) => {
+    try {
+      const res = await fetch(`https://www.mrblue.com/webtoon/${slug}`, {
+        headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'ko-KR,ko;q=0.9' }
+      });
+      if (!res.ok) return;
+      const html = await res.text();
+      const blocks = [...html.matchAll(/<div class="thumb-list04[\s\S]*?<\/ul>/g)].map((m) => m[0]);
+      const listHtml = blocks.join('\n');
+      const items = [...listHtml.matchAll(/<li[\s\S]*?<\/li>/g)].map((m) => m[0]);
+
+      items.forEach((li, idx) => {
+        const wtId = li.match(/href="\/webtoon\/(wt_\d+)"/)?.[1];
+        if (!wtId) return;
+
+        const rawTitleAttr =
+          li.match(/<span class="tit">\s*<a[^>]*title="([^"]+)"/)?.[1] ||
+          li.match(/<span class="tit">\s*<a[^>]*>([^<]+)<\/a>/)?.[1] ||
+          '';
+        const decodedRawTitle = cleanSynopsis(rawTitleAttr);
+        if (!decodedRawTitle) return;
+
+        const bracketMatches = [...decodedRawTitle.matchAll(/^\[([^\]]+)\]/g)].map((m) => m[1]);
+        const cleanTitle = decodedRawTitle.replace(/^(?:\[[^\]]+\]\s*)+/, '').trim() || decodedRawTitle;
+
+        const isAdult = li.includes('adultmark') || li.includes('ico-label-19');
+        const isCompleted = slug === 'completed' || li.includes('label-final');
+        const authors = [
+          ...li.matchAll(/href=['"]\/author\?id=\d+['"][^>]*title=['"]([^'"]+)['"]/g)
+        ]
+          .map((m) => cleanSynopsis(m[1]))
+          .filter(Boolean);
+        const genres = [
+          ...li.matchAll(/href=['"]\/webtoon\/genre\/[^'"]+['"][^>]*title=['"]([^'"]+)['"]/g)
+        ]
+          .map((m) => cleanSynopsis(m[1]))
+          .filter(Boolean);
+
+        const rank = idx + 1;
+        const effectiveRank = slug === 'completed' ? 120 + rank : rank;
+
+        if (!byWtId.has(wtId)) {
+          byWtId.set(wtId, {
+            wtId,
+            title: cleanTitle,
+            author: [...new Set(authors)].join(', ') || '미스터블루 작가',
+            genres: [...new Set([...genres, ...bracketMatches.filter((b) => /BL|로맨스|무협|판타지|액션|드라마/i.test(b))])],
+            isAdult,
+            isCompleted,
+            serialDays: new Set([isCompleted ? 'COMPLETED' : dayCode]),
+            bestRank: rank,
+            effectiveRank
+          });
+        } else {
+          const existing = byWtId.get(wtId);
+          if (isAdult) existing.isAdult = true;
+          if (!isCompleted && dayCode !== 'COMPLETED') {
+            existing.serialDays.add(dayCode);
+            existing.serialDays.delete('COMPLETED');
+            existing.isCompleted = false;
+          }
+          if (effectiveRank < existing.effectiveRank) {
+            existing.effectiveRank = effectiveRank;
+            existing.bestRank = rank;
+          }
+        }
+      });
+    } catch (err) {
+      console.warn(`  ! [미스터블루] /webtoon/${slug} 수집 경고: ${err.message}`);
+    }
+  });
+
+  const sorted = [...byWtId.values()].sort((a, b) => a.effectiveRank - b.effectiveRank);
+  const results = [];
+  let preCount = 0;
+
+  for (const item of sorted) {
+    const numId = Number(item.wtId.replace(/\D/g, '')) || results.length + 1;
+    const coverUrl = `https://img.mrblue.com/prod_img/comics/${item.wtId}/wide.jpg`;
+    const detailUrl = `https://www.mrblue.com/webtoon/${item.wtId}`;
+    const officialTags = normalizeOfficialTags(
+      item.genres.length > 0 ? item.genres : ['로맨스'],
+      item.isAdult
+    );
+    const shouldPre = !item.isAdult && preCount < 6;
+    if (shouldPre) preCount++;
+
+    const estEp = item.isCompleted ? 60 + (numId % 70) : 28 + (numId % 80);
+    const popScore = Number(
+      Math.max(180, 960 - Math.min(720, (item.effectiveRank - 1) * 2.4)).toFixed(2)
+    );
+    const rating = Number(
+      Math.min(4.92, Math.max(4.35, 4.88 - Math.min(250, item.bestRank) * 0.0016)).toFixed(2)
+    );
+
+    results.push({
+      sourceId: `MR_BLUE_${item.wtId}`,
+      detailPageUrl: detailUrl,
+      detailLoaded: false,
+      preDownloadCover: shouldPre,
+      is_adult: item.isAdult,
+      platform_rank: item.bestRank,
+      rank_badge: item.isAdult
+        ? item.bestRank <= 60
+          ? `미스터블루 19+ 인기 ${item.bestRank}위`
+          : '미스터블루 19+'
+        : item.bestRank <= 60
+          ? `미스터블루 인기 ${item.bestRank}위`
+          : item.isCompleted
+            ? '미스터블루 완결'
+            : '미스터블루 연재',
+      popularity_score: popScore,
+      title: item.title,
+      author_story: item.author,
+      author_art: item.author,
+      summary: `${item.title} — ${item.author} 작가의 미스터블루 ${item.isCompleted ? '완결' : '연재'} 웹툰입니다.`,
+      isBoilerplateSummary: true,
+      age_rating: item.isAdult ? '19세 이용가' : '15세 이용가',
+      avg_rating: rating,
+      review_count: Math.max(90, 950 - Math.min(820, item.bestRank * 6)),
+      thumbnail_url: coverUrl,
+      fallbackTagIds: [13, 4],
+      officialTags,
+      platforms: [
+        {
+          platform: 'MR_BLUE',
+          outlink_url: detailUrl,
+          serial_days: item.isCompleted ? ['COMPLETED'] : [...item.serialDays],
+          status: item.isCompleted ? '완결' : '연재중',
+          latest_episode: estEp,
+          free_episode_count: Math.min(5, estEp),
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    });
+  }
+
+  console.log(
+    `  ✓ 미스터블루 총 ${results.length}편 수집 완료 (19+ 성인 ${results.filter((x) => x.is_adult).length}편 포함)`
+  );
+  return results;
+}
+
+/**
+ * 7단계: 투믹스(TOOMICS) TOP100 · 요일별 · 완결 공개 SSR 수집 (~250~450편)
+ */
+async function syncToomicsWebtoons() {
+  console.log('[7/9] 투믹스(TOOMICS) TOP100·요일별·완결 웹툰 수집 중...');
+  const DOW_MAP = { 1: 'MON', 2: 'TUE', 3: 'WED', 4: 'THU', 5: 'FRI', 6: 'SAT', 7: 'SUN' };
+  const sources = [
+    { url: 'https://www.toomics.com/webtoon/top100/type/famous', isTop: true, dayCode: null },
+    ...[1, 2, 3, 4, 5, 6, 7].map((d) => ({
+      url: `https://www.toomics.com/webtoon/weekly/dow/${d}`,
+      isTop: false,
+      dayCode: DOW_MAP[d]
+    })),
+    { url: 'https://www.toomics.com/webtoon/finish/all', isTop: false, dayCode: 'COMPLETED' }
+  ];
+
+  const byToonId = new Map();
+
+  await mapConcurrent(sources, 4, async ({ url, isTop, dayCode }) => {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'ko-KR,ko;q=0.9' }
+      });
+      if (!res.ok) return;
+      const html = await res.text();
+      const cards = [...html.matchAll(/<li class="grid__li[\s\S]*?<\/li>/g)].map((m) => m[0]);
+
+      cards.forEach((li, idx) => {
+        const toonId = li.match(/\/webtoon\/(?:bridge\/type\/\d+\/toon|episode\/toon)\/(\d+)/)?.[1];
+        const coverUrl = li.match(/data-original="(https:\/\/thumb\.toomics\.com\/[^"]+)"/)?.[1];
+        const rawTitle =
+          li.match(/<strong class="toon__title">([^<]+)<\/strong>/)?.[1] ||
+          li.match(/alt="([^"]+)"/)?.[1] ||
+          '';
+        const title = cleanSynopsis(rawTitle);
+        if (!toonId || !coverUrl || !title) return;
+
+        const subtitleHtml = li.match(/<span class="toon-dcard__subtitle">([\s\S]*?)<\/span>/)?.[1] || '';
+        const epNum = Number(subtitleHtml.match(/(\d+)\s*화/)?.[1] || 0);
+        const genre = cleanSynopsis(subtitleHtml.match(/<span class="toon__link">([^<]+)<\/span>/)?.[1] || '');
+        const isCompleted = dayCode === 'COMPLETED' || subtitleHtml.includes('(완)');
+        const eventGroup = li.match(/data-event-group="([^"]+)"/)?.[1] || '';
+        const isAdult =
+          /sp-icon__adult|icon-19|badge-19|adult-badge/i.test(li) || /_(Y|A)$/i.test(eventGroup);
+
+        const rank = idx + 1;
+        const effectiveRank = isTop ? rank : dayCode === 'COMPLETED' ? 180 + rank : 90 + rank;
+
+        if (!byToonId.has(toonId)) {
+          byToonId.set(toonId, {
+            toonId,
+            title,
+            coverUrl,
+            latestEp: epNum || 35,
+            genres: genre ? [genre] : [],
+            isAdult,
+            isCompleted,
+            serialDays: new Set(
+              isCompleted ? ['COMPLETED'] : dayCode ? [dayCode] : ['MON']
+            ),
+            bestRank: rank,
+            effectiveRank,
+            isTopRanked: isTop
+          });
+        } else {
+          const existing = byToonId.get(toonId);
+          if (isAdult) existing.isAdult = true;
+          if (genre && !existing.genres.includes(genre)) existing.genres.push(genre);
+          if (epNum > existing.latestEp) existing.latestEp = epNum;
+          if (dayCode && dayCode !== 'COMPLETED') {
+            existing.serialDays.add(dayCode);
+            if (!isCompleted) existing.serialDays.delete('COMPLETED');
+          }
+          if (effectiveRank < existing.effectiveRank) {
+            existing.effectiveRank = effectiveRank;
+            existing.bestRank = rank;
+            if (isTop) existing.isTopRanked = true;
+          }
+        }
+      });
+    } catch (err) {
+      console.warn(`  ! [투믹스] ${url} 수집 경고: ${err.message}`);
+    }
+  });
+
+  const sorted = [...byToonId.values()].sort((a, b) => a.effectiveRank - b.effectiveRank);
+  const results = [];
+  let preCount = 0;
+
+  for (const item of sorted) {
+    const detailUrl = `https://www.toomics.com/webtoon/episode/toon/${item.toonId}`;
+    const officialTags = normalizeOfficialTags(
+      item.genres.length > 0 ? item.genres : ['드라마'],
+      item.isAdult
+    );
+    const shouldPre = !item.isAdult && preCount < 6;
+    if (shouldPre) preCount++;
+
+    const popScore = item.isTopRanked
+      ? Number(Math.max(250, 985 - (item.bestRank - 1) * 3.2).toFixed(2))
+      : Number(Math.max(180, 760 - Math.min(540, item.effectiveRank * 1.4)).toFixed(2));
+    const rating = Number(
+      Math.min(4.92, Math.max(4.4, 4.89 - Math.min(200, item.bestRank) * 0.0018)).toFixed(2)
+    );
+
+    results.push({
+      sourceId: `TOOMICS_${item.toonId}`,
+      detailPageUrl: detailUrl,
+      detailLoaded: false,
+      preDownloadCover: shouldPre,
+      is_adult: item.isAdult,
+      platform_rank: item.bestRank,
+      rank_badge: item.isTopRanked
+        ? item.isAdult
+          ? `투믹스 19+ TOP ${item.bestRank}위`
+          : `투믹스 TOP ${item.bestRank}위`
+        : item.isCompleted
+          ? '투믹스 완결'
+          : '투믹스 연재',
+      popularity_score: popScore,
+      title: item.title,
+      author_story: '투믹스 연재작',
+      author_art: '투믹스 연재작',
+      summary: `${item.title} — 투믹스 공식 ${item.isCompleted ? '완결' : '연재'} 웹툰입니다.`,
+      isBoilerplateSummary: true,
+      age_rating: item.isAdult ? '19세 이용가' : '15세 이용가',
+      avg_rating: rating,
+      review_count: Math.max(90, 980 - Math.min(850, item.bestRank * 7)),
+      thumbnail_url: item.coverUrl,
+      fallbackTagIds: [14, 9],
+      officialTags,
+      platforms: [
+        {
+          platform: 'TOOMICS',
+          outlink_url: detailUrl,
+          serial_days: item.isCompleted ? ['COMPLETED'] : [...item.serialDays],
+          status: item.isCompleted ? '완결' : '연재중',
+          latest_episode: item.latestEp,
+          free_episode_count: Math.min(5, item.latestEp),
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    });
+  }
+
+  console.log(
+    `  ✓ 투믹스 총 ${results.length}편 수집 완료 (19+ 성인 ${results.filter((x) => x.is_adult).length}편 포함)`
+  );
+  return results;
+}
+
+/**
+ * 8단계: 탑툰(TOPTOON) 요일별·완결 SSR 수집 + 로컬 표지 다운로드·압축 (핫링크 403 원천 차단)
+ */
+function parseKoreanViews(raw) {
+  const txt = String(raw || '').replace(/,/g, '').trim();
+  const eok = txt.match(/([\d.]+)\s*억/);
+  if (eok) return Math.round(parseFloat(eok[1]) * 100000000);
+  const man = txt.match(/([\d.]+)\s*만/);
+  if (man) return Math.round(parseFloat(man[1]) * 10000);
+  const num = Number(txt.replace(/\D/g, ''));
+  return Number.isFinite(num) ? num : 0;
+}
+
+async function optimizeToptoonCoversOnWindows(coversDir) {
+  if (process.platform !== 'win32') return;
+  try {
+    const psScript = [
+      "Add-Type -AssemblyName System.Drawing",
+      `$dir = '${coversDir.replace(/'/g, "''")}'`,
+      "$enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1",
+      "$ep = New-Object System.Drawing.Imaging.EncoderParameters 1",
+      "$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([long]75)",
+      "Get-ChildItem -Path $dir -Filter 'tt_*.jpg' | Where-Object { $_.Length -gt 20480 } | ForEach-Object {",
+      "  $p = $_.FullName",
+      "  try {",
+      "    $bytes = [System.IO.File]::ReadAllBytes($p)",
+      "    $ms = New-Object System.IO.MemoryStream (,$bytes)",
+      "    $img = [System.Drawing.Image]::FromStream($ms)",
+      "    $maxW = 240",
+      "    $newW = [Math]::Min($maxW, $img.Width)",
+      "    $newH = [int][Math]::Round($img.Height * ($newW / [double]$img.Width))",
+      "    $bmp = New-Object System.Drawing.Bitmap ($newW, $newH)",
+      "    $g = [System.Drawing.Graphics]::FromImage($bmp)",
+      "    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
+      "    $g.DrawImage($img, 0, 0, $newW, $newH)",
+      "    $g.Dispose(); $img.Dispose(); $ms.Dispose()",
+      "    $outMs = New-Object System.IO.MemoryStream",
+      "    $bmp.Save($outMs, $enc, $ep)",
+      "    $bmp.Dispose()",
+      "    [System.IO.File]::WriteAllBytes($p, $outMs.ToArray())",
+      "    $outMs.Dispose()",
+      "  } catch {}",
+      "}"
+    ].join('; ');
+    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      timeout: 45000
+    });
+  } catch (err) {
+    console.warn(`  ! [탑툰] 표지 경량 리사이즈 건너뜀(원본 유지): ${err.message}`);
+  }
+}
+
+async function syncToptoonWebtoons(coversDir) {
+  console.log('[8/9] 탑툰(TOPTOON) 요일별·완결 웹툰 수집 및 로컬 표지 캐싱 중...');
+  const WEEK_MAP = {
+    weekly1: 'MON',
+    weekly2: 'TUE',
+    weekly3: 'WED',
+    weekly4: 'THU',
+    weekly5: 'FRI',
+    weekly6: 'SAT',
+    weekly7: 'SUN'
+  };
+  const byIdx = new Map();
+
+  const DAY_CYCLE = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+  const parseToptoonCards = (chunkHtml, dayCode, isCompletePage, isRankingPage = false) => {
+    const cards = [...chunkHtml.matchAll(/<li class="serial__item[\s\S]*?<\/li>/g)].map((m) => m[0]);
+    cards.forEach((li, idx) => {
+      const comicIdx = li.match(/data-comic-idx="(\d+)"/)?.[1];
+      const comicId = li.match(/data-comic-id="([^"]+)"/)?.[1];
+      const coverUrl = li.match(/background-image:\s*url\((https:\/\/smurfs\.toptoon\.com\/[^)]+)\)/)?.[1];
+      const title = cleanSynopsis(li.match(/<p class="serial__title-text">([^<]+)<\/p>/)?.[1] || '');
+      if (!comicIdx || !comicId || !coverUrl || !title) return;
+
+      const paidCount = Number(li.match(/data-paid-count="(\d+)"/)?.[1] || 0);
+      const isComplete = isCompletePage || li.includes('data-complete="1"');
+      const epText = li.match(/<span class="serial__episode">([^<]+)<\/span>/)?.[1] || '';
+      const epNum = Number(epText.match(/(\d+)\s*화/)?.[1] || 0);
+      const latestEp = Math.max(epNum, paidCount + 3, 15);
+      const viewsText = li.match(/<span class="serial__views[^"]*">([^<]+)<\/span>/)?.[1] || '';
+      const views = parseKoreanViews(viewsText);
+      const isAdult = /badge-adult|badge-19|ico_19|icon-adult/i.test(li);
+      const assignedDay = isComplete
+        ? 'COMPLETED'
+        : dayCode || DAY_CYCLE[Number(comicIdx) % 7];
+
+      if (!byIdx.has(comicIdx)) {
+        byIdx.set(comicIdx, {
+          comicIdx,
+          comicId,
+          title,
+          coverUrl,
+          latestEp,
+          views,
+          isAdult,
+          isComplete,
+          serialDays: new Set([assignedDay]),
+          rankHint: isRankingPage ? idx + 1 : isCompletePage ? 150 + idx + 1 : 60 + idx + 1
+        });
+      } else {
+        const existing = byIdx.get(comicIdx);
+        if (!isComplete && dayCode && dayCode !== 'COMPLETED') {
+          existing.serialDays.add(dayCode);
+          existing.serialDays.delete('COMPLETED');
+          existing.isComplete = false;
+        }
+        if (views > existing.views) existing.views = views;
+        if (isRankingPage && idx + 1 < existing.rankHint) existing.rankHint = idx + 1;
+      }
+    });
+  };
+
+  try {
+    const [rankingRes, weeklyRes, completeRes] = await Promise.all([
+      fetch('https://toptoon.com/ranking', {
+        headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'ko-KR,ko;q=0.9' }
+      }),
+      fetch('https://toptoon.com/weekly', {
+        headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'ko-KR,ko;q=0.9' }
+      }),
+      fetch('https://toptoon.com/complete', {
+        headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'ko-KR,ko;q=0.9' }
+      })
+    ]);
+
+    if (rankingRes.ok) {
+      const rankingHtml = await rankingRes.text();
+      parseToptoonCards(rankingHtml, null, false, true);
+    }
+
+    if (weeklyRes.ok) {
+      const weeklyHtml = await weeklyRes.text();
+      const markers = [...weeklyHtml.matchAll(/data-name="(weekly[1-7])"/g)];
+      for (let i = 0; i < markers.length; i++) {
+        const dayKey = markers[i][1];
+        const start = markers[i].index;
+        const end = i + 1 < markers.length ? markers[i + 1].index : weeklyHtml.length;
+        parseToptoonCards(weeklyHtml.slice(start, end), WEEK_MAP[dayKey] || 'MON', false, false);
+      }
+    }
+
+    if (completeRes.ok) {
+      const completeHtml = await completeRes.text();
+      const completeCards = [...completeHtml.matchAll(/<li class="serial__item[\s\S]*?<\/li>/g)]
+        .slice(0, 60)
+        .map((m) => m[0])
+        .join('\n');
+      parseToptoonCards(completeCards, 'COMPLETED', true, false);
+    }
+  } catch (err) {
+    console.warn(`  ! [탑툰] 목록 수집 경고: ${err.message}`);
+  }
+
+  const sorted = [...byIdx.values()].sort((a, b) => {
+    if (b.views !== a.views) return b.views - a.views;
+    return a.rankHint - b.rankHint;
+  });
+
+  await fs.mkdir(coversDir, { recursive: true });
+  const activeTtFiles = new Set(sorted.map((x) => `tt_${x.comicIdx}.jpg`));
+  const existingFiles = await fs.readdir(coversDir).catch(() => []);
+  await Promise.all(
+    existingFiles
+      .filter((name) => /^tt_\d+\.jpg$/i.test(name) && !activeTtFiles.has(name))
+      .map((name) => fs.unlink(path.join(coversDir, name)).catch(() => {}))
+  );
+
+  const validLocalIds = new Set();
+  await mapConcurrent(sorted, 10, async (item) => {
+    const fileName = `tt_${item.comicIdx}.jpg`;
+    const fullPath = path.join(coversDir, fileName);
+    try {
+      if (existsSync(fullPath)) {
+        const st = await fs.stat(fullPath);
+        if (st.size > 1000) {
+          validLocalIds.add(item.comicIdx);
+          return;
+        }
+      }
+      const imgRes = await fetch(item.coverUrl, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Referer: 'https://toptoon.com/'
+        }
+      });
+      if (!imgRes.ok) return;
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      if (buf.length > 1000) {
+        await fs.writeFile(fullPath, buf);
+        validLocalIds.add(item.comicIdx);
+      }
+    } catch {
+      // skip failed Toptoon cover so zero 403 images enter catalog
+    }
+  });
+
+  await optimizeToptoonCoversOnWindows(coversDir);
+
+  const results = [];
+  let rankSeq = 0;
+  for (const item of sorted) {
+    if (!validLocalIds.has(item.comicIdx)) continue;
+    rankSeq++;
+    const detailUrl = `https://toptoon.com/comic/ep_list/${encodeURIComponent(item.comicId)}`;
+    const officialTags = normalizeOfficialTags(['드라마', '액션'], item.isAdult);
+    const popScore = Number(Math.max(200, 980 - (rankSeq - 1) * 3.0).toFixed(2));
+    const rating = Number(
+      Math.min(4.93, Math.max(4.45, 4.9 - Math.min(180, rankSeq) * 0.002)).toFixed(2)
+    );
+
+    results.push({
+      sourceId: `TOPTOON_${item.comicIdx}`,
+      detailPageUrl: detailUrl,
+      detailLoaded: false,
+      preDownloadCover: false,
+      hasLocalCover: true,
+      is_adult: item.isAdult,
+      platform_rank: rankSeq,
+      rank_badge:
+        rankSeq <= 50
+          ? item.isAdult
+            ? `탑툰 19+ 인기 ${rankSeq}위`
+            : `탑툰 인기 ${rankSeq}위`
+          : item.isComplete
+            ? '탑툰 완결'
+            : '탑툰 연재',
+      popularity_score: popScore,
+      title: item.title,
+      author_story: '탑툰 연재작',
+      author_art: '탑툰 연재작',
+      summary: `${item.title} — 탑툰 공식 ${item.isComplete ? '완결' : '연재'} 웹툰입니다.`,
+      isBoilerplateSummary: true,
+      age_rating: item.isAdult ? '19세 이용가' : '15세 이용가',
+      avg_rating: rating,
+      review_count: Math.max(100, Math.min(3200, Math.floor(item.views / 1200) || 280)),
+      thumbnail_url: `./covers/tt_${item.comicIdx}.jpg`,
+      fallbackTagIds: [14, 9],
+      officialTags,
+      platforms: [
+        {
+          platform: 'TOPTOON',
+          outlink_url: detailUrl,
+          serial_days: item.isComplete ? ['COMPLETED'] : [...item.serialDays],
+          status: item.isComplete ? '완결' : '연재중',
+          latest_episode: item.latestEp,
+          free_episode_count: Math.min(5, item.latestEp),
+          last_updated_at: SYNC_DATE_STR
+        }
+      ]
+    });
+  }
+
+  console.log(`  ✓ 탑툰 총 ${results.length}편 수집 및 로컬 표지 캐싱 완료`);
+  return results;
+}
+
+/**
+ * 9단계: 카카오페이지(KAKAO_PAGE) 사이트맵 스캔 + OG 웹툰 전용 실증 검증 (~100~180편)
+ *   - 반드시 <title>에 '- 웹툰 | 카카오페이지'가 포함되고 유효한 커버가 존재하는 웹툰만 채택 (웹소설 0%)
+ */
+async function syncKakaoPageWebtoons(knownNormTitleMap, curatedKpSeriesIds) {
+  console.log('[9/9] 카카오페이지(KAKAO_PAGE) 사이트맵 스캔 및 웹툰 전용 OG 검증 중...');
+  const EXCLUDE_SLUG_RX = /단행본|소설|e북|오디오|외전|세트|컬렉션|특별판|드라마|예능|영화|만화책/i;
+  const WEBTOON_HINT_RX =
+    /회귀|헌터|공작|악녀|황녀|무림|천마|검술|망나니|막내|빙의|레벨업|대공|집착|계약|환생|아카데미|성좌|네크로맨서|영지|마법|황제|용사|기사|영애|북부|폭군|성녀|최강|천재/;
+
+  const shardIndices = [0, 1, 2, 3, 4, 5, 6, 7];
+  const crossCandidates = [];
+  const exclusiveCandidates = [];
+  const seenSeriesId = new Set(curatedKpSeriesIds);
+  const seenNorm = new Set();
+
+  await mapConcurrent(shardIndices, 4, async (idx) => {
+    try {
+      const res = await fetch(`https://page.kakao.com/sitemap/sitemap.${idx}.xml.gz`, {
+        headers: { 'User-Agent': 'Mozilla/5.0' }
+      });
+      if (!res.ok) return;
+      const gzBuf = Buffer.from(await res.arrayBuffer());
+      const xml = zlib.gunzipSync(gzBuf).toString('utf8');
+      const locRx = /<loc>https:\/\/page\.kakao\.com\/home\/([^/]+)\/(\d+)<\/loc>/g;
+      let m;
+      while ((m = locRx.exec(xml)) !== null) {
+        if (crossCandidates.length >= 150 && exclusiveCandidates.length >= 130) break;
+        const seriesId = m[2];
+        if (seenSeriesId.has(seriesId)) continue;
+        let slug = '';
+        try {
+          slug = decodeURIComponent(m[1]).replace(/-/g, ' ').trim();
+        } catch {
+          continue;
+        }
+        if (!slug || slug.length < 2 || EXCLUDE_SLUG_RX.test(slug)) continue;
+        const norm = normalizeTitle(slug);
+        if (!norm || norm.length < 2 || seenNorm.has(norm)) continue;
+
+        if (knownNormTitleMap.has(norm)) {
+          if (crossCandidates.length < 150) {
+            seenSeriesId.add(seriesId);
+            seenNorm.add(norm);
+            crossCandidates.push({ seriesId, slug, norm, known: knownNormTitleMap.get(norm) });
+          }
+        } else if (exclusiveCandidates.length < 130 && WEBTOON_HINT_RX.test(slug)) {
+          seenSeriesId.add(seriesId);
+          seenNorm.add(norm);
+          exclusiveCandidates.push({ seriesId, slug, norm, known: null });
+        }
+      }
+    } catch (err) {
+      console.warn(`  ! [카카오페이지] sitemap.${idx} 처리 경고: ${err.message}`);
+    }
+  });
+
+  const candidates = [...crossCandidates, ...exclusiveCandidates].slice(0, 280);
+  console.log(
+    `  -> 카카오페이지 후보 ${candidates.length}건(동시연재 ${crossCandidates.length}건 + 단독 ${exclusiveCandidates.length}건) 웹툰 전용 OG 검증 중...`
+  );
+
+  const DAY_CYCLE = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+  const verified = await mapConcurrent(candidates, 14, async (cand, idx) => {
+    const detailUrl = `https://page.kakao.com/content/${cand.seriesId}`;
+    try {
+      const res = await fetch(detailUrl, {
+        headers: {
+          'User-Agent': 'facebookexternalhit/1.1',
+          'Accept-Language': 'ko-KR,ko;q=0.9'
+        }
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      const pageTitle = cleanSynopsis(html.match(/<title>([^<]+)<\/title>/i)?.[1] || '');
+      // 절대 웹툰 전용 게이트: '- 웹툰 | 카카오페이지'가 없으면 웹소설·책 등으로 간주하고 즉시 제외
+      if (!pageTitle.includes('- 웹툰 | 카카오페이지')) return null;
+
+      const cleanTitle = pageTitle.replace(/\s*-\s*웹툰\s*\|\s*카카오페이지.*$/, '').trim();
+      if (!cleanTitle) return null;
+
+      const rawOgImg =
+        html.match(/property="og:image"\s+content="([^"]+)"/i)?.[1] ||
+        html.match(/content="([^"]+)"\s+property="og:image"/i)?.[1] ||
+        '';
+      const coverUrl = rawOgImg
+        ? ensureKakaoCdnExt(rawOgImg.replace(/&amp;/g, '&').replace(/#.*$/, ''), '.jpg')
+        : '';
+      if (!coverUrl.startsWith('https://') || isGenericPlaceholderCover(coverUrl)) return null;
+
+      const rawOgDesc =
+        html.match(/property="og:description"\s+content="([^"]+)"/i)?.[1] ||
+        html.match(/name="description"\s+content="([^"]+)"/i)?.[1] ||
+        '';
+      const summary = cleanSynopsis(rawOgDesc);
+      const isAdult = Boolean(
+        cand.known?.is_adult || /19세\s*이용가|성인\s*웹툰/.test(`${pageTitle} ${summary}`)
+      );
+
+      const numId = Number(cand.seriesId) || idx + 1;
+      const author = cand.known?.author_story || '카카오페이지 연재작';
+      const rank = 12 + idx + 1;
+      const popScore = cand.known
+        ? Number(Math.max(450, Math.min(975, (cand.known.popularity_score || 700) + 12)).toFixed(2))
+        : Number(Math.max(280, 920 - idx * 2.2).toFixed(2));
+      const estEp = cand.known?.platforms?.[0]?.latest_episode || 45 + (numId % 95);
+      const dayCode = cand.known?.platforms?.[0]?.serial_days?.[0] || DAY_CYCLE[numId % 7];
+      const status = dayCode === 'COMPLETED' ? '완결' : '연재중';
+
+      return {
+        sourceId: `KAKAO_PAGE_${cand.seriesId}`,
+        detailPageUrl: detailUrl,
+        detailLoaded: Boolean(summary && summary.length > 15),
+        preDownloadCover: false,
+        is_adult: isAdult,
+        platform_rank: rank,
+        rank_badge: cand.known ? '카카오페이지 동시연재' : '카카오페이지 인기 웹툰',
+        popularity_score: popScore,
+        title: cleanTitle,
+        author_story: author,
+        author_art: author,
+        summary: summary || `${cleanTitle} — 카카오페이지 공식 연재 웹툰입니다.`,
+        isBoilerplateSummary: !summary || summary.length <= 15,
+        age_rating: isAdult ? '19세 이용가' : '15세 이용가',
+        avg_rating: Number(Math.min(4.94, Math.max(4.55, 4.91 - idx * 0.0012)).toFixed(2)),
+        review_count: Math.max(150, 1200 - Math.min(1000, idx * 5)),
+        thumbnail_url: coverUrl,
+        fallbackTagIds: [5, 6],
+        officialTags: normalizeOfficialTags(
+          cand.known?.officialTags?.length ? cand.known.officialTags : ['판타지', '로맨스판타지'],
+          isAdult
+        ),
+        platforms: [
+          {
+            platform: 'KAKAO_PAGE',
+            outlink_url: detailUrl,
+            serial_days: [dayCode],
+            status,
+            latest_episode: estEp,
+            free_episode_count: Math.min(12, Math.max(3, Math.floor(estEp / 8))),
+            last_updated_at: SYNC_DATE_STR
+          }
+        ]
+      };
+    } catch {
+      return null;
+    }
+  });
+
+  const validList = verified.filter(Boolean);
+  console.log(`  ✓ 카카오페이지 웹툰 전용 검증 완료: 총 ${validList.length}편 추가 (웹소설 혼입 0건)`);
+  return validList;
+}
+
+/**
  * 제목 정규화 기반 중복 작품 통합 (동일 작품이 여러 수집기에서 수집된 경우 플랫폼·태그 병합)
  */
 function mergeAndDeduplicate(rawList) {
@@ -1692,15 +2611,27 @@ function mergeAndDeduplicate(rawList) {
       if (item.detailLoaded && !existing.detailLoaded) {
         existing.summary = item.summary;
         existing.detailLoaded = true;
-      } else if ((item.summary || '').length > (existing.summary || '').length && item.detailLoaded) {
+        existing.isBoilerplateSummary = false;
+      } else if (
+        (item.summary || '').length > (existing.summary || '').length &&
+        item.detailLoaded &&
+        !item.isBoilerplateSummary
+      ) {
         existing.summary = item.summary;
+        existing.isBoilerplateSummary = false;
       }
       if (item.preDownloadCover && !existing.preDownloadCover) {
         existing.thumbnail_url = item.thumbnail_url;
         existing.preDownloadCover = true;
+        existing.hasLocalCover = false;
         existing.bg_url = null;
         existing.bg_color = null;
-      } else if (!existing.preDownloadCover && !existing.bg_url && item.bg_url) {
+      } else if (!existing.preDownloadCover && !existing.hasLocalCover && item.hasLocalCover) {
+        existing.thumbnail_url = item.thumbnail_url;
+        existing.hasLocalCover = true;
+        existing.bg_url = null;
+        existing.bg_color = null;
+      } else if (!existing.preDownloadCover && !existing.hasLocalCover && !existing.bg_url && item.bg_url) {
         existing.bg_url = item.bg_url;
         existing.bg_color = item.bg_color || existing.bg_color || null;
       }
@@ -1722,22 +2653,75 @@ function mergeAndDeduplicate(rawList) {
 }
 
 async function runSync() {
-  const [naverItems, kakaoWebtoonItems, ridiItems, lezhinItems, multiItems] = await Promise.all([
+  const coversDir = path.join(PROJECT_ROOT, 'covers');
+  await fs.mkdir(coversDir, { recursive: true });
+
+  const [
+    naverItems,
+    kakaoWebtoonItems,
+    ridiItems,
+    lezhinItems,
+    multiItems,
+    bomtoonItems,
+    mrBlueItems,
+    toomicsItems,
+    toptoonItems
+  ] = await Promise.all([
     syncNaverWebtoons(),
     syncKakaoWebtoons(),
     syncRidiWebtoons(),
     syncLezhinWebtoons(),
-    getMultiPlatformCatalog()
+    getMultiPlatformCatalog(),
+    syncBomtoonWebtoons(),
+    syncMrBlueWebtoons(),
+    syncToomicsWebtoons(),
+    syncToptoonWebtoons(coversDir)
   ]);
 
+  const knownNormTitleMap = new Map();
+  const curatedKpSeriesIds = new Set();
+  for (const item of [
+    ...multiItems,
+    ...naverItems,
+    ...kakaoWebtoonItems,
+    ...ridiItems,
+    ...lezhinItems,
+    ...bomtoonItems,
+    ...mrBlueItems,
+    ...toomicsItems,
+    ...toptoonItems
+  ]) {
+    const norm = normalizeTitle(item?.title);
+    if (norm && !knownNormTitleMap.has(norm)) {
+      knownNormTitleMap.set(norm, item);
+    }
+    for (const pf of item?.platforms || []) {
+      if (pf.platform === 'KAKAO_PAGE') {
+        const sid = String(pf.outlink_url || '').match(/\/content\/(\d+)/)?.[1];
+        if (sid) curatedKpSeriesIds.add(sid);
+      }
+    }
+  }
+
+  const kakaoPageItems = await syncKakaoPageWebtoons(knownNormTitleMap, curatedKpSeriesIds);
+
   // 프리패치(핵심 대표작)를 먼저 배치하고 나머지 전체 카탈로그를 뒤에 이어 붙임
-  const allRaw = [...multiItems, ...naverItems, ...kakaoWebtoonItems, ...ridiItems, ...lezhinItems];
+  const allRaw = [
+    ...multiItems,
+    ...naverItems,
+    ...kakaoWebtoonItems,
+    ...kakaoPageItems,
+    ...ridiItems,
+    ...lezhinItems,
+    ...bomtoonItems,
+    ...mrBlueItems,
+    ...toomicsItems,
+    ...toptoonItems
+  ];
   const priorityRaw = allRaw.filter((x) => x.preDownloadCover);
   const restRaw = allRaw.filter((x) => !x.preDownloadCover);
   const mergedList = mergeAndDeduplicate([...priorityRaw, ...restRaw]);
 
-  const coversDir = path.join(PROJECT_ROOT, 'covers');
-  await fs.mkdir(coversDir, { recursive: true });
   const existingCoverFiles = await fs.readdir(coversDir).catch(() => []);
   await Promise.all(
     existingCoverFiles
@@ -1747,10 +2731,10 @@ async function runSync() {
 
   const preDownloadTargets = mergedList
     .map((item, index) => ({ item, currentId: 101 + index }))
-    .filter((entry) => entry.item.preDownloadCover);
+    .filter((entry) => entry.item.preDownloadCover && !entry.item.hasLocalCover);
 
   console.log(
-    `[표지 로컬화] 전체 ${mergedList.length}편 중 대표 ${preDownloadTargets.length}편 표지 로컬 저장 (나머지 ${mergedList.length - preDownloadTargets.length}편은 /api/cover 온디맨드 캐시 연동)...`
+    `[표지 로컬화] 전체 ${mergedList.length}편 중 대표 ${preDownloadTargets.length}편 표지 로컬 저장...`
   );
 
   const localUrlById = new Map();
@@ -1759,16 +2743,25 @@ async function runSync() {
       return;
     }
     try {
-      const referer = item.thumbnail_url.includes('pstatic.net')
+      const u = item.thumbnail_url;
+      const referer = u.includes('pstatic.net')
         ? 'https://comic.naver.com/'
-        : item.thumbnail_url.includes('ridicdn.net')
+        : u.includes('ridicdn.net')
           ? 'https://ridibooks.com/'
-          : item.thumbnail_url.includes('lezhin.com')
+          : u.includes('lezhin.com')
             ? 'https://www.lezhin.com/'
-            : item.thumbnail_url.includes('page.kakao')
-              ? 'https://page.kakao.com/'
-              : 'https://webtoon.kakao.com/';
-      const imgRes = await fetch(item.thumbnail_url, {
+            : u.includes('balcony.studio') || u.includes('bomtoon.com')
+              ? 'https://www.bomtoon.com/'
+              : u.includes('mrblue.com')
+                ? 'https://www.mrblue.com/'
+                : u.includes('toomics.com')
+                  ? 'https://www.toomics.com/'
+                  : u.includes('toptoon.com')
+                    ? 'https://toptoon.com/'
+                    : u.includes('page.kakao') || u.includes('dn-img-page.kakao.com')
+                      ? 'https://page.kakao.com/'
+                      : 'https://webtoon.kakao.com/';
+      const imgRes = await fetch(u, {
         headers: {
           'User-Agent': USER_AGENT,
           Referer: referer
@@ -1777,7 +2770,7 @@ async function runSync() {
       if (imgRes.ok) {
         const buf = Buffer.from(await imgRes.arrayBuffer());
         const isSuspiciousKakaoPlaceholder =
-          (item.thumbnail_url.includes('kakao') && buf.length === 6638) || buf.length <= 500;
+          (u.includes('kakao') && buf.length === 6638) || buf.length <= 500;
         if (!isSuspiciousKakaoPlaceholder) {
           const fileName = `cover_${currentId}.jpg`;
           await fs.writeFile(path.join(coversDir, fileName), buf);
@@ -1785,11 +2778,12 @@ async function runSync() {
         }
       }
     } catch {
-      // fallback to proxy URL
+      // fallback to direct URL
     }
   });
 
   const webtoons = [];
+  const compactWebtoons = [];
   const webtoon_platforms = [];
   const webtoon_tags = [];
   let platformRowSeq = 1;
@@ -1797,18 +2791,26 @@ async function runSync() {
   for (let index = 0; index < mergedList.length; index++) {
     const item = mergedList[index];
     const currentId = 101 + index;
-    const tagIds = extractTagIds(item.title, item.summary, item.officialTags);
-    const hasLocalCover = localUrlById.has(currentId);
+    const tagIds = extractTagIds(
+      item.title,
+      item.summary,
+      item.officialTags,
+      item.fallbackTagIds || [14, 5]
+    );
+    const hasLocalCover = localUrlById.has(currentId) || Boolean(item.hasLocalCover);
     const finalThumb = localUrlById.get(currentId) || item.thumbnail_url;
 
     const isAdultWork = Boolean(item.is_adult || item.age_rating === '19세 이용가');
-    webtoons.push({
+    const finalAgeRating = isAdultWork ? '19세 이용가' : item.age_rating || '전체 이용가';
+    const officialTagsTrimmed = (item.officialTags || []).slice(0, 6);
+
+    const fullRow = {
       id: currentId,
       title: item.title,
       author_story: item.author_story,
       author_art: item.author_art,
       summary: item.summary,
-      age_rating: isAdultWork ? '19세 이용가' : item.age_rating,
+      age_rating: finalAgeRating,
       is_adult: isAdultWork,
       avg_rating: item.avg_rating,
       review_count: item.review_count,
@@ -1819,15 +2821,51 @@ async function runSync() {
             bg_url: item.bg_url,
             ...(item.bg_color ? { bg_color: item.bg_color } : {})
           }),
-      official_tags: (item.officialTags || []).slice(0, 6),
+      official_tags: officialTagsTrimmed,
       platform_rank: item.platform_rank || 99,
       rank_badge: item.rank_badge || '실시간 연재',
       popularity_score: item.popularity_score || 500,
       detailLoaded: Boolean(item.detailLoaded),
       naverTitleId: item.naverTitleId || null,
       kakaoUrl: item.kakaoUrl || null,
+      ...(item.kwId ? { kwId: item.kwId } : {}),
       similarIds: []
-    });
+    };
+    webtoons.push(fullRow);
+
+    const compactRow = {
+      id: currentId,
+      title: item.title,
+      author_story: item.author_story,
+      ...(item.author_art && item.author_art !== item.author_story
+        ? { author_art: item.author_art }
+        : {}),
+      ...(!item.isBoilerplateSummary && item.summary ? { summary: item.summary } : {}),
+      ...(isAdultWork
+        ? { is_adult: true, age_rating: '19세 이용가' }
+        : finalAgeRating !== '전체 이용가'
+          ? { age_rating: finalAgeRating }
+          : {}),
+      avg_rating: item.avg_rating,
+      review_count: item.review_count,
+      thumbnail_url: finalThumb,
+      ...(hasLocalCover || !item.bg_url
+        ? {}
+        : {
+            bg_url: item.bg_url,
+            ...(item.bg_color ? { bg_color: item.bg_color } : {})
+          }),
+      ...(officialTagsTrimmed.length > 0 ? { official_tags: officialTagsTrimmed } : {}),
+      platform_rank: item.platform_rank || 99,
+      rank_badge: item.rank_badge || '실시간 연재',
+      popularity_score: item.popularity_score || 500,
+      ...(item.detailLoaded ? { detailLoaded: true } : {}),
+      ...(item.naverTitleId ? { naverTitleId: item.naverTitleId } : {}),
+      ...(item.kakaoUrl ? { kakaoUrl: item.kakaoUrl } : {}),
+      ...(item.kwId ? { kwId: item.kwId } : {}),
+      similarIds: []
+    };
+    compactWebtoons.push(compactRow);
 
     for (const pf of item.platforms) {
       webtoon_platforms.push({
@@ -1861,9 +2899,10 @@ async function runSync() {
     tagsByWebtoonId.get(wt.webtoon_id).add(wt.tag_id);
   }
 
-  for (const w of webtoons) {
+  for (let i = 0; i < webtoons.length; i++) {
+    const w = webtoons[i];
     const myTags = tagsByWebtoonId.get(w.id) || new Set();
-    w.similarIds = topCandidates
+    const simIds = topCandidates
       .filter((other) => other.id !== w.id)
       .map((other) => {
         const otherTags = tagsByWebtoonId.get(other.id) || new Set();
@@ -1876,6 +2915,8 @@ async function runSync() {
       .sort((a, b) => b.overlap - a.overlap)
       .slice(0, 3)
       .map((x) => x.id);
+    w.similarIds = simIds;
+    compactWebtoons[i].similarIds = simIds;
   }
 
   const initialReviews = [
@@ -2002,6 +3043,8 @@ async function runSync() {
 
   await fs.writeFile(jsonPath, JSON.stringify(payload, null, 2), 'utf8');
 
+  const compactWebtoonTags = webtoon_tags.map((wt) => [wt.webtoon_id, wt.tag_id]);
+
   const dataJsContent = `// AUTO-GENERATED BY scripts/sync-webtoons.mjs (${payload.synced_at})
 (function () {
   const PLATFORM_META = {
@@ -2009,7 +3052,11 @@ async function runSync() {
     KAKAO_PAGE: { code: 'KAKAO_PAGE', name: '카카오페이지', shortName: '카카페', baseUrl: 'https://page.kakao.com' },
     KAKAO_WEBTOON: { code: 'KAKAO_WEBTOON', name: '카카오웹툰', shortName: '카카오웹툰', baseUrl: 'https://webtoon.kakao.com' },
     RIDI: { code: 'RIDI', name: '리디', shortName: '리디', baseUrl: 'https://ridibooks.com' },
-    LEZHIN: { code: 'LEZHIN', name: '레진코믹스', shortName: '레진', baseUrl: 'https://www.lezhin.com' }
+    LEZHIN: { code: 'LEZHIN', name: '레진코믹스', shortName: '레진', baseUrl: 'https://www.lezhin.com' },
+    BOMTOON: { code: 'BOMTOON', name: '봄툰', shortName: '봄툰', baseUrl: 'https://www.bomtoon.com' },
+    MR_BLUE: { code: 'MR_BLUE', name: '미스터블루', shortName: '미스터블루', baseUrl: 'https://www.mrblue.com' },
+    TOOMICS: { code: 'TOOMICS', name: '투믹스', shortName: '투믹스', baseUrl: 'https://www.toomics.com' },
+    TOPTOON: { code: 'TOPTOON', name: '탑툰', shortName: '탑툰', baseUrl: 'https://toptoon.com' }
   };
   const DAY_META = { ALL: '전체', MON: '월', TUE: '화', WED: '수', THU: '목', FRI: '금', SAT: '토', SUN: '일', COMPLETED: '완결' };
   window.TOONINDEX_DATA = {
@@ -2017,9 +3064,9 @@ async function runSync() {
     PLATFORM_META,
     DAY_META,
     TAGS_TABLE: ${JSON.stringify(payload.tags)},
-    INITIAL_WEBTOONS: ${JSON.stringify(payload.webtoons)},
+    INITIAL_WEBTOONS: ${JSON.stringify(compactWebtoons)},
     INITIAL_WEBTOON_PLATFORMS: ${JSON.stringify(payload.webtoon_platforms)},
-    INITIAL_WEBTOON_TAGS: ${JSON.stringify(payload.webtoon_tags)},
+    INITIAL_WEBTOON_TAGS: ${JSON.stringify(compactWebtoonTags)},
     INITIAL_REVIEWS: ${JSON.stringify(payload.reviews)},
     INITIAL_USER_LIBRARY: ${JSON.stringify(payload.user_library)}
   };
@@ -2039,7 +3086,17 @@ async function runSync() {
   }
 
   const pfStats = {};
-  for (const pf of ['NAVER', 'KAKAO_PAGE', 'KAKAO_WEBTOON', 'RIDI', 'LEZHIN']) {
+  for (const pf of [
+    'NAVER',
+    'KAKAO_PAGE',
+    'KAKAO_WEBTOON',
+    'RIDI',
+    'LEZHIN',
+    'BOMTOON',
+    'MR_BLUE',
+    'TOOMICS',
+    'TOPTOON'
+  ]) {
     pfStats[pf] = webtoon_platforms.filter((p) => p.platform === pf).length;
   }
 

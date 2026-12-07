@@ -69,7 +69,12 @@ const ALLOWED_UPSTREAM_HOSTS = [
   '.kakaopagecdn.com',
   '.ridibooks.com',
   '.ridicdn.net',
-  '.lezhin.com'
+  '.lezhin.com',
+  '.bomtoon.com',
+  '.balcony.studio',
+  '.mrblue.com',
+  '.toomics.com',
+  '.toptoon.com'
 ];
 
 function isAllowedUpstreamUrl(rawUrl) {
@@ -120,7 +125,7 @@ const SERVER_TASTE_PERSONAS = [
 ];
 
 const SERVER_DEFAULT_PERSONA = {
-  title: '5대 플랫폼 올라운더 미식가',
+  title: '9대 플랫폼 올라운더 미식가',
   rarity: '상위 1.5%'
 };
 
@@ -692,7 +697,17 @@ async function handleCoverProxy(reqUrl, res) {
       ? 'https://ridibooks.com/'
       : targetImgUrl.includes('lezhin.com')
         ? 'https://www.lezhin.com/'
-        : 'https://webtoon.kakao.com/';
+        : targetImgUrl.includes('balcony.studio') || targetImgUrl.includes('bomtoon.com')
+          ? 'https://www.bomtoon.com/'
+          : targetImgUrl.includes('mrblue.com')
+            ? 'https://www.mrblue.com/'
+            : targetImgUrl.includes('toomics.com')
+              ? 'https://www.toomics.com/'
+              : targetImgUrl.includes('toptoon.com')
+                ? 'https://toptoon.com/'
+                : targetImgUrl.includes('page.kakao') || targetImgUrl.includes('dn-img-page.kakao.com')
+                  ? 'https://page.kakao.com/'
+                  : 'https://webtoon.kakao.com/';
 
   const imgRes = await fetch(targetImgUrl, {
     headers: {
@@ -769,7 +784,18 @@ async function handleLiveDetail(reqUrl, res) {
     return;
   }
 
-  if ((platform === 'KAKAO_WEBTOON' || platform === 'LEZHIN') && targetUrl) {
+  if (
+    [
+      'KAKAO_WEBTOON',
+      'KAKAO_PAGE',
+      'LEZHIN',
+      'BOMTOON',
+      'MR_BLUE',
+      'TOOMICS',
+      'TOPTOON'
+    ].includes(platform) &&
+    targetUrl
+  ) {
     if (!isAllowedUpstreamUrl(targetUrl)) {
       sendJson(res, 400, { error: 'Disallowed upstream URL' });
       return;
@@ -837,9 +863,9 @@ function buildDynamicIndexHtml(req, parsedUrl) {
   const target = webtoonId ? seoCatalogMap.get(webtoonId) : null;
   const rawTaste = parsedUrl.searchParams.get('taste') || '';
 
-  let pageTitle = 'TOONINDEX - 한국 웹툰 통합 메타검색 & 내 서재';
+  let pageTitle = 'TOONINDEX - 9대 웹툰 플랫폼 통합 태그 검색 & 취향 영수증';
   let description =
-    '네이버웹툰·카카오페이지·카카오웹툰·리디·레진코믹스 4,700+ 웹툰 통합 태그 검색 및 내 서재 정주행 관리';
+    '네이버웹툰·카카오페이지·카카오웹툰·리디·레진·봄툰·미스터블루·투믹스·탑툰 통합 태그 검색 및 내 서재 정주행 관리';
   let canonicalUrl = `${origin}/`;
   let ogImage = `${origin}/og-cover.png`;
 

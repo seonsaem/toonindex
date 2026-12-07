@@ -101,7 +101,7 @@
   ];
 
   const DEFAULT_PERSONA = {
-    title: '5대 플랫폼 올라운더 미식가',
+    title: '9대 플랫폼 올라운더 미식가',
     rarity: '상위 1.5%',
     desc: '장르와 연재처의 경계 없이 오직 완성도 높은 명작만 골라 읽는 통합 독서가입니다.'
   };
@@ -377,7 +377,7 @@
 
           <div class="receipt-barcode-zone" aria-hidden="true">
             <div class="receipt-barcode-bars"></div>
-            <div class="receipt-barcode-caption">INDEXED ACROSS NAVER · KAKAO · RIDI · LEZHIN</div>
+            <div class="receipt-barcode-caption">INDEXED ACROSS 9 PLATFORMS · NAVER · KAKAO · RIDI · LEZHIN · BOMTOON · MRBLUE · TOOMICS · TOPTOON</div>
           </div>
 
           <div class="receipt-action-grid">
@@ -601,7 +601,7 @@
 
       ctx.fillStyle = '#8e8e98';
       ctx.font = '700 22px monospace';
-      const brandFoot = `TOONINDEX // 5개 웹툰 플랫폼 ${appBridge.getAllWebtoons().length.toLocaleString()}편 통합 검색 & 취향 진단`;
+      const brandFoot = `TOONINDEX // 9개 웹툰 플랫폼 ${appBridge.getAllWebtoons().length.toLocaleString()}편 통합 검색 & 취향 진단`;
       const bfW = ctx.measureText(brandFoot).width;
       ctx.fillText(brandFoot, (width - bfW) / 2, footerY + 56);
 

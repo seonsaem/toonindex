@@ -64,12 +64,14 @@
     webtoons: structuredClone(INITIAL_WEBTOONS),
     webtoon_platforms: structuredClone(INITIAL_WEBTOON_PLATFORMS),
     tags: structuredClone(TAGS_TABLE),
-    webtoon_tags: structuredClone(INITIAL_WEBTOON_TAGS),
+    webtoon_tags: INITIAL_WEBTOON_TAGS.map((wt) =>
+      Array.isArray(wt) ? { webtoon_id: wt[0], tag_id: wt[1] } : structuredClone(wt)
+    ),
     reviews: structuredClone(INITIAL_REVIEWS),
     user_library: structuredClone(INITIAL_USER_LIBRARY)
   };
 
-  // O(1) 고속 조회를 위한 인메모리 인덱스 맵 (3,700+ 작품 즉시 필터링용)
+  // O(1) 고속 조회를 위한 인메모리 인덱스 맵 (9대 플랫폼 전체 즉시 필터링용)
   const webtoonById = new Map();
   const platformsByWebtoonId = new Map();
   const tagsByWebtoonId = new Map();
@@ -86,6 +88,11 @@
       tagById.set(t.id, t);
     }
     for (const w of db.webtoons) {
+      w.author_art = w.author_art || w.author_story;
+      w.is_adult = Boolean(w.is_adult || w.age_rating === '19세 이용가');
+      w.age_rating = w.age_rating || (w.is_adult ? '19세 이용가' : '전체 이용가');
+      w.official_tags = Array.isArray(w.official_tags) ? w.official_tags : [];
+      w.detailLoaded = Boolean(w.detailLoaded);
       webtoonById.set(w.id, w);
       platformsByWebtoonId.set(w.id, []);
       tagsByWebtoonId.set(w.id, []);
@@ -99,6 +106,17 @@
     for (const p of db.webtoon_platforms) {
       const list = platformsByWebtoonId.get(p.webtoon_id);
       if (list) list.push(p);
+    }
+    for (const w of db.webtoons) {
+      if (!w.summary) {
+        const pfs = platformsByWebtoonId.get(w.id) || [];
+        const pfNames =
+          pfs
+            .map((p) => PLATFORM_META[p.platform]?.name || p.platform)
+            .join('·') || '공식 플랫폼';
+        const statusLabel = pfs[0]?.status === '완결' ? '완결' : '연재';
+        w.summary = `${w.title} — ${w.author_story} 작가의 ${pfNames} ${statusLabel} 웹툰입니다.`;
+      }
     }
     for (const wt of db.webtoon_tags) {
       const list = tagsByWebtoonId.get(wt.webtoon_id);
@@ -365,6 +383,10 @@
     { key: 'PF_KAKAO_WEBTOON', label: '카카오웹툰 TOP' },
     { key: 'PF_RIDI', label: '리디 TOP' },
     { key: 'PF_LEZHIN', label: '레진 TOP' },
+    { key: 'PF_BOMTOON', label: '봄툰 TOP' },
+    { key: 'PF_MR_BLUE', label: '미스터블루 TOP' },
+    { key: 'PF_TOOMICS', label: '투믹스 TOP' },
+    { key: 'PF_TOPTOON', label: '탑툰 TOP' },
     { key: 'TAG_1', label: '#회귀·빙의' },
     { key: 'TAG_2', label: '#먼치킨' },
     { key: 'TAG_6', label: '#로맨스판타지' },
@@ -392,7 +414,11 @@
     'KAKAO_PAGE',
     'KAKAO_WEBTOON',
     'RIDI',
-    'LEZHIN'
+    'LEZHIN',
+    'BOMTOON',
+    'MR_BLUE',
+    'TOOMICS',
+    'TOPTOON'
   ];
 
   function encodePortableLibrary(items) {
@@ -517,7 +543,11 @@
       return `${API_ORIGIN}${rawUrl}`;
     }
     if (rawUrl.startsWith('https://')) {
-      return ensureDirectCoverExt(rawUrl);
+      const normalized = ensureDirectCoverExt(rawUrl);
+      if (IS_STATIC_GITHUB_PAGES) {
+        return normalized;
+      }
+      return `${API_ORIGIN}/api/cover?url=${encodeURIComponent(normalized)}`;
     }
     const sep = rawUrl.includes('?') ? '&' : '?';
     return `${rawUrl}${sep}v=${encodeURIComponent(SYNCED_AT || '3')}`;
@@ -1335,7 +1365,19 @@
         }
       } else if (w.detailPageUrl || w.kakaoUrl) {
         const liveUrl = w.detailPageUrl || w.kakaoUrl;
-        const pfParam = liveUrl.includes('lezhin.com') ? 'LEZHIN' : 'KAKAO_WEBTOON';
+        const pfParam = liveUrl.includes('lezhin.com')
+          ? 'LEZHIN'
+          : liveUrl.includes('bomtoon.com')
+            ? 'BOMTOON'
+            : liveUrl.includes('mrblue.com')
+              ? 'MR_BLUE'
+              : liveUrl.includes('toomics.com')
+                ? 'TOOMICS'
+                : liveUrl.includes('toptoon.com')
+                  ? 'TOPTOON'
+                  : liveUrl.includes('page.kakao.com')
+                    ? 'KAKAO_PAGE'
+                    : 'KAKAO_WEBTOON';
         const res = await fetch(
           `${API_ORIGIN}/api/detail?platform=${pfParam}&url=${encodeURIComponent(liveUrl)}`
         );
@@ -2421,7 +2463,7 @@
         terms: `
           <h3 id="policyModalTitle">서비스 이용약관</h3>
           <h4>제1조 (목적 및 서비스 성격)</h4>
-          <p>TOONINDEX는 국내 공식 웹툰 플랫폼(네이버웹툰, 카카오페이지, 카카오웹툰, 리디, 레진코믹스)에 공개된 서지 메타데이터와 공식 이동 링크를 통합 색인하여 제공하는 메타 검색 및 개인 서재 관리 서비스입니다.</p>
+          <p>TOONINDEX는 국내 공식 9대 웹툰 플랫폼(네이버웹툰, 카카오페이지, 카카오웹툰, 리디, 레진코믹스, 봄툰, 미스터블루, 투믹스, 탑툰)에 공개된 서지 메타데이터와 공식 이동 링크를 통합 색인하여 제공하는 메타 검색 및 개인 서재 관리 서비스입니다.</p>
           <h4>제2조 (이용자의 의무 및 커뮤니티 운영)</h4>
           <p>이용자는 한줄평 및 태그 투표 기능을 이용할 때 타인의 권리를 침해하거나 욕설, 비방, 불법 사이트 홍보, 악의적 스포일러를 게시해서는 안 됩니다. 다수의 이용자 신고(3회 이상)가 접수된 게시물은 운영 정책에 따라 자동 블라인드 처리되며 사전 통보 없이 삭제될 수 있습니다.</p>
           <h4>제3조 (면책 사항)</h4>
