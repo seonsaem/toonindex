@@ -6,7 +6,24 @@
   <meta name="theme-color" content="#111113" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>TOONINDEX</title>
+  <!-- SEO_META_START -->
+  <title>TOONINDEX - 5대 웹툰 플랫폼 통합 태그 검색 &amp; 취향 영수증</title>
+  <meta name="description" content="네이버웹툰·카카오페이지·카카오웹툰·리디·레진 4,700+ 웹툰을 16개 표준 태그로 한 번에 교차 검색하고 30초 만에 내 웹툰 취향 영수증을 발급해 보세요." />
+  <link rel="canonical" href="https://seonsaem.github.io/toonindex/" />
+  <meta property="og:site_name" content="TOONINDEX" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="ko_KR" />
+  <meta property="og:title" content="TOONINDEX - 5대 웹툰 통합 태그 검색 &amp; 30초 취향 영수증" />
+  <meta property="og:description" content="인생 웹툰 5편만 고르면 내 독자 유형 칭호와 아직 안 본 99% 일치 숨은 명작을 뽑아줍니다." />
+  <meta property="og:url" content="https://seonsaem.github.io/toonindex/" />
+  <meta property="og:image" content="https://seonsaem.github.io/toonindex/og-cover.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="TOONINDEX - 5대 웹툰 통합 태그 검색 &amp; 30초 취향 영수증" />
+  <meta name="twitter:description" content="인생 웹툰 5편만 고르면 내 독자 유형 칭호와 아직 안 본 99% 일치 숨은 명작을 뽑아줍니다." />
+  <meta name="twitter:image" content="https://seonsaem.github.io/toonindex/og-cover.png" />
+  <!-- SEO_META_END -->
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="manifest" href="./manifest.json" />
@@ -153,8 +170,8 @@
               type="text"
               id="restoreCodeInput"
               class="backup-code-input"
-              placeholder="TK-A1B2C3D4"
-              maxlength="13"
+              placeholder="TK-코드 또는 휴대용 코드"
+              maxlength="4096"
               aria-label="복원할 서재 백업 코드"
             />
             <button type="button" class="step-btn" id="restoreBackupCodeBtn" style="height: 26px; padding: 0 8px;">불러오기</button>
@@ -283,6 +300,7 @@
     <div id="toastContainer" class="toast-region" aria-live="polite"></div>
   </div>
 
+  <script src="./analytics.js"></script>
   <script src="./data.js"></script>
   <script src="./app.js"></script>
   <script src="./taste-receipt.js"></script>

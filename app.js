@@ -305,7 +305,12 @@
   };
 
   function sendOutlinkBeacon(webtoonId, platformCode) {
-    if (!webtoonId || !platformCode || IS_STATIC_GITHUB_PAGES) return;
+    if (!webtoonId || !platformCode) return;
+    window.TOONINDEX_ANALYTICS?.track('official_outlink_click', {
+      webtoon_id: Number(webtoonId),
+      platform: String(platformCode)
+    });
+    if (IS_STATIC_GITHUB_PAGES) return;
     const payload = JSON.stringify({
       webtoon_id: Number(webtoonId),
       platform: String(platformCode)
@@ -380,6 +385,99 @@
     const mm = String(now.getMonth() + 1).padStart(2, '0');
     const dd = String(now.getDate()).padStart(2, '0');
     return `${yyyy}-${mm}-${dd}`;
+  }
+
+  const PORTABLE_PF_LIST = [
+    'NAVER',
+    'KAKAO_PAGE',
+    'KAKAO_WEBTOON',
+    'RIDI',
+    'LEZHIN'
+  ];
+
+  function encodePortableLibrary(items) {
+    if (!Array.isArray(items) || items.length === 0) return 'TKP-EMPTY';
+    const raw = items
+      .slice(0, 300)
+      .filter((it) => Number(it && it.webtoon_id) > 0)
+      .map((it) => {
+        const wid = Number(it.webtoon_id);
+        const ep = Math.max(0, Number(it.last_read_episode) || 0);
+        const pfIdx = Math.max(0, PORTABLE_PF_LIST.indexOf(it.preferred_platform));
+        return `${wid}.${ep}.${pfIdx}`;
+      })
+      .join('~');
+    if (!raw) return 'TKP-EMPTY';
+    const b64 = btoa(raw)
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+    return `TKP-${b64}`;
+  }
+
+  function decodePortableLibrary(rawInput) {
+    let token = String(rawInput || '').trim();
+    if (!token) return null;
+
+    if (token.includes('lib=')) {
+      try {
+        if (/^https?:\/\//i.test(token)) {
+          token = (new URL(token).searchParams.get('lib') || '').trim();
+        } else {
+          const queryPart = token.includes('?')
+            ? token.split('?').slice(1).join('?')
+            : token;
+          token = (new URLSearchParams(queryPart).get('lib') || '').trim();
+        }
+      } catch {
+        return null;
+      }
+    }
+
+    if (!/^tkp-/i.test(token)) return null;
+    const payload = token.slice(4);
+    if (!payload) return null;
+    if (payload.toUpperCase() === 'EMPTY') return [];
+    if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null;
+
+    let raw = '';
+    try {
+      const stdB64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+      const padLen = (4 - (stdB64.length % 4)) % 4;
+      raw = atob(stdB64 + '='.repeat(padLen));
+    } catch {
+      return null;
+    }
+
+    if (!raw) return [];
+    const parts = raw.split('~');
+    const today = getTodayDateString();
+    const reconstructed = [];
+    const seenIds = new Set();
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!/^\d+\.\d+\.\d+$/.test(part)) return null;
+      const [widStr, epStr, pfIdxStr] = part.split('.');
+      const wid = Number(widStr);
+      const ep = Math.max(0, Number(epStr) || 0);
+      const pfIdx = Number(pfIdxStr);
+      if (!webtoonById.has(wid) || seenIds.has(wid)) continue;
+      seenIds.add(wid);
+      const platforms = getPlatformsForWebtoon(wid);
+      const fallbackPf = platforms[0] ? platforms[0].platform : 'NAVER';
+      const pfCode = PORTABLE_PF_LIST[pfIdx] || fallbackPf;
+      reconstructed.push({
+        id: Date.now() + i,
+        webtoon_id: wid,
+        preferred_platform: pfCode,
+        watch_status: 'READING',
+        last_read_episode: ep,
+        updated_at: today
+      });
+    }
+
+    return reconstructed;
   }
 
   function ensureDirectCoverExt(rawUrl) {
@@ -738,7 +836,12 @@
     updateHeaderUnreadBadge();
     const codeEl = document.getElementById('currentBackupCodeDisplay');
     if (codeEl) {
-      codeEl.textContent = state.backupCode ? state.backupCode : '코드 미발급';
+      codeEl.textContent = state.backupCode
+        ? state.backupCode.length > 14
+          ? `${state.backupCode.slice(0, 11)}…`
+          : state.backupCode
+        : '코드 미발급';
+      codeEl.title = state.backupCode || '';
     }
     const statsContainer = document.getElementById('librarySummaryStats');
     const listContainer = document.getElementById('libraryListContainer');
@@ -1264,9 +1367,17 @@
   }
 
   function openDetailModal(webtoonId) {
+    const isNewOpen = state.currentModalWebtoonId !== webtoonId;
     state.currentModalWebtoonId = webtoonId;
     const w = webtoonById.get(webtoonId);
     if (!w) return;
+
+    if (isNewOpen) {
+      window.TOONINDEX_ANALYTICS?.track('webtoon_detail_open', {
+        webtoon_id: w.id,
+        title: w.title
+      });
+    }
 
     try {
       const nextUrl = `${window.location.pathname}?webtoon=${w.id}`;
@@ -1759,6 +1870,10 @@
         last_read_episode: Math.max(1, maxEp - 2),
         updated_at: getTodayDateString()
       });
+      window.TOONINDEX_ANALYTICS?.track('library_add', {
+        count: 1,
+        webtoon_id: w.id
+      });
       showToast(`'${w.title}' 서재 저장됨`);
     }
 
@@ -1790,6 +1905,7 @@
       added++;
     }
     if (added > 0) {
+      window.TOONINDEX_ANALYTICS?.track('library_add', { count: added });
       saveLibraryToStorage();
       renderWebtoonGrid();
       renderLibraryTab();
@@ -1846,10 +1962,29 @@
     renderLibraryTab();
     renderCurationTab();
     syncCommunityFromServer();
+    window.TOONINDEX_ANALYTICS?.track('landing_view', {
+      total_webtoons: db.webtoons.length
+    });
 
-    // URL 딥링크(?webtoon=ID)로 접속한 경우 해당 작품 상세 모달 즉시 오픈
+    // URL 딥링크(?webtoon=ID, ?lib=TKP-...) 처리
     try {
       const params = new URLSearchParams(window.location.search);
+      const libParam = params.get('lib');
+      if (libParam) {
+        const decoded = decodePortableLibrary(libParam);
+        if (decoded !== null) {
+          applyRestoredLibrary(decoded, libParam);
+          try {
+            params.delete('lib');
+            const nextSearch = params.toString();
+            const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+            window.history.replaceState(null, '', nextUrl);
+          } catch {
+            // ignore
+          }
+          showToast(`공유 링크에서 서재(${db.user_library.length}편)가 동기화되었습니다.`);
+        }
+      }
       const deepWebtoonId = Number(params.get('webtoon'));
       if (deepWebtoonId && webtoonById.has(deepWebtoonId)) {
         openDetailModal(deepWebtoonId);
@@ -1891,14 +2026,26 @@
 
     const searchInput = document.getElementById('searchInput');
     const clearBtn = document.getElementById('clearSearchBtn');
+    let searchTrackTimer = null;
     searchInput.addEventListener('input', (e) => {
       state.searchQuery = e.target.value;
       state.visibleCount = PAGE_SIZE;
       clearBtn.classList.toggle('hidden', state.searchQuery.trim() === '');
       renderWebtoonGrid();
+      clearTimeout(searchTrackTimer);
+      const queryValue = state.searchQuery.trim();
+      if (queryValue) {
+        searchTrackTimer = setTimeout(() => {
+          window.TOONINDEX_ANALYTICS?.track('search_or_filter', {
+            type: 'search',
+            value: queryValue
+          });
+        }, 400);
+      }
     });
 
     clearBtn.addEventListener('click', () => {
+      clearTimeout(searchTrackTimer);
       state.searchQuery = '';
       state.visibleCount = PAGE_SIZE;
       searchInput.value = '';
@@ -1922,6 +2069,10 @@
         document
           .querySelectorAll('#platformFilterGroup .platform-tab')
           .forEach((b) => b.classList.toggle('active', b === btn));
+        window.TOONINDEX_ANALYTICS?.track('search_or_filter', {
+          type: 'platform',
+          value: state.selectedPlatform
+        });
         renderWebtoonGrid();
       });
 
@@ -1941,6 +2092,10 @@
       document
         .querySelectorAll('#dayFilterGroup .day-tab')
         .forEach((b) => b.classList.toggle('active', b === btn));
+      window.TOONINDEX_ANALYTICS?.track('search_or_filter', {
+        type: 'day',
+        value: state.selectedDay
+      });
       renderWebtoonGrid();
     });
 
@@ -2085,16 +2240,21 @@
     if (issueBackupBtn) {
       issueBackupBtn.addEventListener('click', async () => {
         const finishLocalBackup = async () => {
-          const localCode = saveLocalLibraryBackup(state.backupCode);
-          state.backupCode = localCode;
-          safeWriteStorage(STORAGE_KEYS.BACKUP_CODE, localCode);
+          const portableCode = encodePortableLibrary(db.user_library);
+          const localStore = safeReadStorage(STORAGE_KEYS.LOCAL_BACKUPS, {});
+          localStore[portableCode] = db.user_library;
+          safeWriteStorage(STORAGE_KEYS.LOCAL_BACKUPS, localStore);
+          state.backupCode = portableCode;
+          safeWriteStorage(STORAGE_KEYS.BACKUP_CODE, portableCode);
           renderLibraryTab();
           try {
-            await navigator.clipboard.writeText(localCode);
+            await navigator.clipboard.writeText(portableCode);
           } catch {
             // ignore clipboard error
           }
-          showToast(`로컬 백업 코드(${localCode})가 이 브라우저에 저장·복사되었습니다.`);
+          showToast(
+            '휴대용 백업 코드가 복사되었습니다. 다른 기기(폰·PC)에서도 바로 복원됩니다.'
+          );
         };
 
         if (IS_STATIC_GITHUB_PAGES) {
@@ -2107,7 +2267,7 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              code: state.backupCode,
+              code: /^TK-/i.test(state.backupCode) ? state.backupCode : '',
               user_library: db.user_library
             })
           });
@@ -2134,11 +2294,31 @@
     if (restoreBackupBtn) {
       restoreBackupBtn.addEventListener('click', async () => {
         const inputEl = document.getElementById('restoreCodeInput');
-        const rawCode = (inputEl ? inputEl.value : '').trim().toUpperCase();
-        if (!rawCode) {
-          showToast('불러올 백업 코드(예: TK-A1B2C3D4)를 입력해 주세요.');
+        const trimmedInput = (inputEl ? inputEl.value : '').trim();
+        if (!trimmedInput) {
+          showToast('불러올 백업 코드(예: TK-A1B2C3D4 또는 TKP-코드)를 입력해 주세요.');
           return;
         }
+
+        if (/^tkp-/i.test(trimmedInput) || trimmedInput.includes('lib=')) {
+          const decoded = decodePortableLibrary(trimmedInput);
+          if (decoded !== null) {
+            const restoredCode =
+              trimmedInput.startsWith('http') || trimmedInput.includes('lib=')
+                ? encodePortableLibrary(decoded)
+                : trimmedInput;
+            applyRestoredLibrary(decoded, restoredCode);
+            if (inputEl) inputEl.value = '';
+            showToast(
+              `휴대용 백업 코드에서 서재(${db.user_library.length}편)가 복원되었습니다.`
+            );
+            return;
+          }
+          showToast('유효하지 않은 휴대용 백업 코드입니다.');
+          return;
+        }
+
+        const rawCode = trimmedInput.toUpperCase();
 
         const tryRestoreLocal = () => {
           const localStore = safeReadStorage(STORAGE_KEYS.LOCAL_BACKUPS, {});
@@ -2307,6 +2487,11 @@
         state.selectedTagIds.add(tagId);
       }
       state.visibleCount = PAGE_SIZE;
+      const tagObj = tagById.get(tagId);
+      window.TOONINDEX_ANALYTICS?.track('search_or_filter', {
+        type: 'tag',
+        value: tagObj ? tagObj.name : String(tagId)
+      });
       renderTagFilterChips();
       renderWebtoonGrid();
     });
@@ -2542,6 +2727,11 @@
           state.selectedTagIds.add(tagId);
         }
         state.visibleCount = PAGE_SIZE;
+        const tagObj = tagById.get(tagId);
+        window.TOONINDEX_ANALYTICS?.track('search_or_filter', {
+          type: 'tag',
+          value: tagObj ? tagObj.name : String(tagId)
+        });
         renderTagFilterChips();
         renderWebtoonGrid();
         return;

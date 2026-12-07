@@ -2028,6 +2028,7 @@ async function runSync() {
 
   const dataJsPath = path.join(PROJECT_ROOT, 'data.js');
   await fs.writeFile(dataJsPath, dataJsContent, 'utf8');
+  await writeStaticSeoFiles(webtoons);
 
   const dayStats = {};
   for (const d of ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN', 'COMPLETED']) {
@@ -2049,7 +2050,54 @@ async function runSync() {
   console.log('  - 플랫폼별 링크 수:', JSON.stringify(pfStats));
 }
 
-runSync().catch((err) => {
+async function writeStaticSeoFiles(webtoons) {
+  const siteOrigin = String(
+    process.env.SITE_ORIGIN || 'https://seonsaem.github.io/toonindex'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const today = new Date().toISOString().slice(0, 10);
+  const escapeXml = (str) =>
+    String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const safeWebtoons = (webtoons || []).filter(
+    (w) => !w.is_adult && w.age_rating !== '19세 이용가'
+  );
+
+  const urls = [
+    `  <url><loc>${escapeXml(siteOrigin)}/</loc><lastmod>${today}</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>`
+  ];
+  for (const w of safeWebtoons) {
+    urls.push(
+      `  <url><loc>${escapeXml(siteOrigin)}/?webtoon=${encodeURIComponent(w.id)}</loc><lastmod>${today}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>`
+    );
+  }
+
+  const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`;
+  const robotsTxt = `User-agent: *\nAllow: /\nSitemap: ${siteOrigin}/sitemap.xml\n`;
+
+  await fs.writeFile(path.join(PROJECT_ROOT, 'sitemap.xml'), sitemapXml, 'utf8');
+  await fs.writeFile(path.join(PROJECT_ROOT, 'robots.txt'), robotsTxt, 'utf8');
+  console.log(
+    `[SEO 파일 생성] sitemap.xml (${urls.length}개 URL) 및 robots.txt 저장 완료`
+  );
+}
+
+const entryTask = process.argv.includes('--seo-only')
+  ? (async () => {
+      const jsonPath = path.join(PROJECT_ROOT, 'data', 'synced-db.json');
+      const raw = await fs.readFile(jsonPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      await writeStaticSeoFiles(parsed.webtoons || []);
+    })()
+  : runSync();
+
+entryTask.catch((err) => {
   console.error('수집 중 오류 발생:', err);
   process.exit(1);
 });

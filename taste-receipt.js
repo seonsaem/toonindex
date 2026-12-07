@@ -608,6 +608,11 @@
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) return;
 
+      window.TOONINDEX_ANALYTICS?.track('taste_receipt_shared', {
+        method: 'png',
+        persona: report?.persona?.title || ''
+      });
+
       const fileName = `toonindex-receipt-${report.serialCode.toLowerCase()}.png`;
       try {
         const file = new File([blob], fileName, { type: 'image/png' });
@@ -635,6 +640,10 @@
     }
 
     async function shareReceiptLink(ids, report) {
+      window.TOONINDEX_ANALYTICS?.track('taste_receipt_shared', {
+        method: 'link',
+        persona: report?.persona?.title || ''
+      });
       const shareUrl = buildShareUrl(ids);
       if (navigator.share) {
         try {
@@ -874,6 +883,11 @@
           if (pickerState.syncToLibrary) {
             appBridge.addMultipleToLibrary(pickerState.selectedIds);
           }
+          const issuedReport = analyzeTasteFromIds(pickerState.selectedIds);
+          window.TOONINDEX_ANALYTICS?.track('taste_receipt_issued', {
+            persona: issuedReport?.persona?.title || '',
+            picks_count: pickerState.selectedIds.length
+          });
           pickerState.mode = 'RESULT';
           try {
             window.history.replaceState(
@@ -893,6 +907,11 @@
     function openTasteModal(targetMode = 'PICKER', sharedIds = null) {
       const backdrop = document.getElementById('tasteQuizModalBackdrop');
       if (!backdrop) return;
+      if (targetMode === 'PICKER') {
+        window.TOONINDEX_ANALYTICS?.track('taste_quiz_open', {
+          trigger: sharedIds ? 'shared' : 'picker'
+        });
+      }
       pickerState.viewingSharedIds = sharedIds;
       pickerState.mode = targetMode;
       renderTasteModalContent();
@@ -908,8 +927,13 @@
       pickerState.viewingSharedIds = null;
       if (!skipHistory) {
         try {
-          if (window.location.search.includes('taste=')) {
-            window.history.replaceState(null, '', window.location.pathname);
+          const params = new URLSearchParams(window.location.search);
+          if (params.has('taste') || params.has('taste_start')) {
+            params.delete('taste');
+            params.delete('taste_start');
+            const nextSearch = params.toString();
+            const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+            window.history.replaceState(null, '', nextUrl);
           }
         } catch {
           // ignore
@@ -957,7 +981,8 @@
     });
     window.addEventListener('popstate', () => {
       try {
-        if (!window.location.search.includes('taste=')) {
+        const params = new URLSearchParams(window.location.search);
+        if (!params.has('taste') && !params.has('taste_start')) {
           closeTasteModal(true);
         }
       } catch {
@@ -1032,7 +1057,7 @@
       }
     });
 
-    // 공유 링크(?taste=12,34,56)로 진입한 경우 즉시 취향 영수증 결과 오픈
+    // 공유 링크(?taste=12,34,56) 또는 유료 광고 랜딩(?taste_start=1) 진입 시 즉시 오픈
     try {
       const params = new URLSearchParams(window.location.search);
       const rawTaste = params.get('taste');
@@ -1045,6 +1070,8 @@
         if (sharedIds.length >= 1) {
           openTasteModal('RESULT', sharedIds);
         }
+      } else if (params.get('taste_start') === '1') {
+        openTasteModal('PICKER', null);
       }
     } catch {
       // ignore URL parse error

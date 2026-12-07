@@ -36,6 +36,7 @@ const communityDb = createCommunityDatabase(ROOT);
 const PUBLIC_STATIC_FILES = new Set([
   '/index.html',
   '/styles.css',
+  '/analytics.js',
   '/app.js',
   '/taste-receipt.js',
   '/data.js',
@@ -43,7 +44,10 @@ const PUBLIC_STATIC_FILES = new Set([
   '/manifest.json',
   '/icon.svg',
   '/icon-192.png',
-  '/icon-512.png'
+  '/icon-512.png',
+  '/og-cover.png',
+  '/robots.txt',
+  '/sitemap.xml'
 ]);
 
 const ALLOWED_COVER_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.svg']);
@@ -335,7 +339,9 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
-  '.webp': 'image/webp'
+  '.webp': 'image/webp',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8'
 };
 
 function cleanSynopsis(rawText) {
@@ -835,7 +841,7 @@ function buildDynamicIndexHtml(req, parsedUrl) {
   let description =
     '네이버웹툰·카카오페이지·카카오웹툰·리디·레진코믹스 4,700+ 웹툰 통합 태그 검색 및 내 서재 정주행 관리';
   let canonicalUrl = `${origin}/`;
-  let ogImage = `${origin}/icon-512.png`;
+  let ogImage = `${origin}/og-cover.png`;
 
   if (target) {
     pageTitle = `${target.title} (${target.author_story}) 연재처·평점·태그 | TOONINDEX`;
@@ -903,8 +909,24 @@ function buildDynamicIndexHtml(req, parsedUrl) {
     `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`
   ].join('\n  ');
 
-  return cachedIndexHtmlTemplate
-    .replace(/<title>.*?<\/title>/, `<title>${escapeHtmlAttr(pageTitle)}</title>\n  ${metaBlock}`);
+  const replacementBlock = [
+    '<!-- SEO_META_START -->',
+    `<title>${escapeHtmlAttr(pageTitle)}</title>`,
+    metaBlock,
+    '<!-- SEO_META_END -->'
+  ].join('\n  ');
+
+  if (/<!-- SEO_META_START -->[\s\S]*?<!-- SEO_META_END -->/.test(cachedIndexHtmlTemplate)) {
+    return cachedIndexHtmlTemplate.replace(
+      /<!-- SEO_META_START -->[\s\S]*?<!-- SEO_META_END -->/,
+      () => replacementBlock
+    );
+  }
+
+  return cachedIndexHtmlTemplate.replace(
+    /<title>.*?<\/title>/,
+    () => `<title>${escapeHtmlAttr(pageTitle)}</title>\n  ${metaBlock}`
+  );
 }
 
 let syncInProgress = false;

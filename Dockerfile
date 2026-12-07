@@ -3,7 +3,7 @@ FROM node:24-alpine
 WORKDIR /app
 
 COPY package.json ./
-COPY index.html styles.css app.js taste-receipt.js data.js sw.js manifest.json icon.svg icon-192.png icon-512.png ./
+COPY index.html styles.css app.js taste-receipt.js analytics.js data.js sw.js manifest.json icon.svg icon-192.png icon-512.png og-cover.png ./
 COPY scripts ./scripts
 COPY covers ./covers
 COPY data ./data

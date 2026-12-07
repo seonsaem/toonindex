@@ -1,8 +1,9 @@
-const CACHE_NAME = 'toonindex-shell-v6';
+const CACHE_NAME = 'toonindex-shell-v7';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './analytics.js',
   './app.js',
   './taste-receipt.js',
   './manifest.json',
