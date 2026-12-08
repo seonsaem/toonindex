@@ -1068,7 +1068,14 @@
           .filter((id) => Boolean(appBridge.getWebtoonById(id)))
           .slice(0, 5);
         if (sharedIds.length >= 1) {
-          openTasteModal('RESULT', sharedIds);
+          const hasAdultShared = sharedIds.some((id) =>
+            appBridge.isAdultWebtoon(appBridge.getWebtoonById(id))
+          );
+          if (hasAdultShared && !appBridge.isAgeVerified() && appBridge.requireAdultAgeVerification) {
+            appBridge.requireAdultAgeVerification(() => openTasteModal('RESULT', sharedIds));
+          } else {
+            openTasteModal('RESULT', sharedIds);
+          }
         }
       } else if (params.get('taste_start') === '1') {
         openTasteModal('PICKER', null);

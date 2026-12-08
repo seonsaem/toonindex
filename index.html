@@ -111,9 +111,9 @@
           <!-- 연령등급(일반 / 19+ 성인) & 안심 블러 & 표준 태그 분류 바 -->
           <div class="age-category-bar">
             <div class="age-segment-group" id="ageFilterGroup" role="tablist" aria-label="연령등급 필터">
-              <button type="button" class="age-tab active" data-age="ALL">연령 전체</button>
-              <button type="button" class="age-tab" data-age="GENERAL">일반</button>
-              <button type="button" class="age-tab age-tab-adult" data-age="ADULT" id="adultCountTab">19+ 성인</button>
+              <button type="button" class="age-tab" data-age="ALL">연령 전체</button>
+              <button type="button" class="age-tab active" data-age="GENERAL">일반</button>
+              <button type="button" class="age-tab age-tab-adult" data-age="ADULT" id="adultCountTab">🔒 19+ 성인</button>
             </div>
             <div class="h-scroll-row" id="tagCategoryGroup" style="gap: 4px; flex: 1;">
               <button type="button" class="cat-mini-tab active" data-tag-cat="ALL">표준태그 전체</button>
@@ -121,8 +121,11 @@
               <button type="button" class="cat-mini-tab" data-tag-cat="클리셰">클리셰</button>
               <button type="button" class="cat-mini-tab" data-tag-cat="분위기">분위기</button>
             </div>
-            <button type="button" class="blur-safe-btn active" id="adultBlurToggleBtn" title="19세 이용가 표지 안심 블러 전환">
+            <button type="button" class="blur-safe-btn active hidden" id="adultBlurToggleBtn" title="19세 이용가 표지 안심 블러 전환">
               19+ 블러 ON
+            </button>
+            <button type="button" class="blur-safe-btn age-lock-btn hidden" id="adultLockResetBtn" title="성인 인증 해제 및 일반 모드 잠금">
+              성인잠금
             </button>
           </div>
 
@@ -254,24 +257,65 @@
       </div>
     </div>
 
-    <!-- 19+ 연령 확인 안내 모달 -->
+    <!-- 19+ 청소년보호법 성인 인증 모달 -->
     <div id="ageVerifyModalBackdrop" class="modal-backdrop hidden" aria-hidden="true">
       <div class="age-verify-dialog" role="dialog" aria-modal="true" aria-labelledby="ageVerifyHeading">
-        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
-          <span class="age-19-chip" style="height: 22px; padding: 0 7px; font-size: 11.5px;">19+</span>
-          <h3 id="ageVerifyHeading" style="font-size: 16px; font-weight: 800;">성인 콘텐츠 연령 확인 안내</h3>
+        <div class="age-verify-header">
+          <span class="age-legal-mark" aria-hidden="true">19</span>
+          <div style="min-width: 0;">
+            <h3 id="ageVerifyHeading" style="font-size: 15.5px; font-weight: 800; margin-bottom: 2px;">성인 콘텐츠 연령 확인 (만 19세 이상)</h3>
+            <p style="font-size: 11.5px; color: var(--text-muted);">청소년보호법 제16조 · 19세 미만 이용 불가</p>
+          </div>
         </div>
-        <p style="font-size: 13px; color: var(--text-sub); line-height: 1.55; margin-bottom: 16px;">
-          선택하신 메뉴 또는 표지 블러 해제 기능에는 만 19세 이상 이용가 웹툰의 메타데이터가 포함되어 있습니다. 만 19세 이상만 열람할 수 있으며, 실제 회차 감상 시에는 각 공식 플랫폼(네이버·카카오·리디·레진)의 성인 본인인증이 필요합니다.
+        <p style="font-size: 12.5px; color: var(--text-sub); line-height: 1.55; margin-bottom: 12px;">
+          이 메뉴에는 청소년유해매체물로 지정된 19세 이용가 웹툰의 메타데이터가 포함되어 있습니다. 실제 회차 감상 시 각 공식 플랫폼(네이버·카카오·리디·레진·봄툰·미스터블루·투믹스·탑툰)의 법정 본인인증이 별도로 적용됩니다.
         </p>
-        <div style="display: flex; gap: 8px;">
-          <button type="button" class="btn-bookmark-full" id="ageVerifyCancelBtn" style="flex: 1; height: 38px;">
-            일반 모드로 돌아가기
+
+        <!-- 포트원(PortOne V2) 실명 본인확인 슬롯 (키 연결 시 자동 활성화) -->
+        <div id="portoneVerifyZone" class="hidden" style="margin-bottom: 12px;">
+          <button type="button" class="btn-primary btn-portone-verify" id="portoneVerifyBtn">
+            PASS · 카카오 · 토스 · 휴대폰 본인확인
           </button>
-          <button type="button" class="btn-primary" id="ageVerifyApproveBtn" style="flex: 1; height: 38px;">
-            만 19세 이상입니다
-          </button>
+          <p style="font-size: 11px; color: var(--text-muted); text-align: center; margin-top: 6px;">
+            실명·전화번호는 저장하지 않으며 성인 여부만 즉시 확인합니다.
+          </p>
         </div>
+
+        <!-- 생년월일 8자리(연 19세) 연령 검증 폼 -->
+        <form id="dobVerifyForm" novalidate>
+          <label for="adultBirthInput" class="age-dob-label">생년월일 8자리 입력</label>
+          <input
+            type="text"
+            id="adultBirthInput"
+            class="form-input age-dob-input"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            maxlength="8"
+            placeholder="예: 20010515 (YYYYMMDD)"
+            autocomplete="bday"
+          />
+
+          <label class="age-check-row">
+            <input type="checkbox" id="adultLegalAgreeCheck" />
+            <span>[필수] 본인은 청소년보호법상 연 19세 이상 성인이며, 허위 입력에 따른 책임은 본인에게 있습니다.</span>
+          </label>
+
+          <label class="age-check-row age-check-muted">
+            <input type="checkbox" id="adultRemember24hCheck" />
+            <span>[선택] 개인 기기에서 24시간 동안 성인 인증 유지 (공용 기기 체크 해제)</span>
+          </label>
+
+          <p id="ageVerifyErrorMsg" class="age-verify-error hidden" role="alert"></p>
+
+          <div style="display: flex; gap: 8px; margin-top: 12px;">
+            <button type="button" class="btn-bookmark-full" id="ageVerifyCancelBtn" style="flex: 1; height: 38px;">
+              일반 모드로 돌아가기
+            </button>
+            <button type="submit" class="btn-primary" id="ageVerifyApproveBtn" style="flex: 1; height: 38px;">
+              성인 인증 완료
+            </button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -305,6 +349,7 @@
   </div>
 
   <script src="./analytics.js"></script>
+  <script src="./adult-auth.js"></script>
   <script src="./data.js"></script>
   <script src="./app.js"></script>
   <script src="./taste-receipt.js"></script>

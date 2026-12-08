@@ -31,12 +31,17 @@ const AFFILIATE_PARTNERS = {
   kyobo: String(process.env.KYOBO_PARTNER_ID || '').trim()
 };
 
+const PORTONE_STORE_ID = String(process.env.PORTONE_STORE_ID || '').trim();
+const PORTONE_CHANNEL_KEY = String(process.env.PORTONE_CHANNEL_KEY || '').trim();
+const PORTONE_API_SECRET = String(process.env.PORTONE_API_SECRET || '').trim();
+
 const communityDb = createCommunityDatabase(ROOT);
 
 const PUBLIC_STATIC_FILES = new Set([
   '/index.html',
   '/styles.css',
   '/analytics.js',
+  '/adult-auth.js',
   '/app.js',
   '/taste-receipt.js',
   '/data.js',
@@ -1040,6 +1045,82 @@ async function serveCachedStaticAsset(req, res, rawPath, resolvedPath, ext) {
   res.end(entry.raw);
 }
 
+async function handleAgeVerificationApi(req, res) {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+  if (!checkRateLimit(req, 'age_verify', 1500)) {
+    sendJson(res, 429, { ok: false, error: '요청이 너무 빠릅니다. 잠시 후 다시 시도해 주세요.' });
+    return;
+  }
+  if (!PORTONE_API_SECRET) {
+    sendJson(res, 501, {
+      ok: false,
+      error: '서버에 포트원 본인확인 API 시크릿이 아직 설정되지 않았습니다.'
+    });
+    return;
+  }
+
+  const body = await readRequestBody(req);
+  const identityVerificationId = String(body.identityVerificationId || '').trim();
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(identityVerificationId)) {
+    sendJson(res, 400, { ok: false, error: '유효하지 않은 본인확인 식별자입니다.' });
+    return;
+  }
+
+  try {
+    const verifyRes = await fetch(
+      `https://api.portone.io/identity-verifications/${encodeURIComponent(identityVerificationId)}`,
+      {
+        headers: {
+          Authorization: `PortOne ${PORTONE_API_SECRET}`,
+          Accept: 'application/json'
+        }
+      }
+    );
+    if (!verifyRes.ok) {
+      sendJson(res, 502, { ok: false, error: '본인확인 기관 조회에 실패했습니다.' });
+      return;
+    }
+
+    const data = await verifyRes.json();
+    if (data?.status !== 'VERIFIED') {
+      sendJson(res, 400, { ok: false, error: '완료되지 않은 본인확인 요청입니다.' });
+      return;
+    }
+
+    const rawBirthDate = String(data?.verifiedCustomer?.birthDate || '').trim();
+    const yearMatch = rawBirthDate.match(/^(\d{4})-/);
+    if (!yearMatch) {
+      sendJson(res, 422, { ok: false, error: '출생연도 정보를 확인할 수 없습니다.' });
+      return;
+    }
+
+    const birthYear = Number(yearMatch[1]);
+    const currentYear = new Date().getFullYear();
+    const isAdult = currentYear - birthYear >= 19;
+
+    // 개인정보(이름·전화번호·CI·생년월일 원본)는 저장/로그하지 않고 성인 여부만 즉시 응답
+    if (!isAdult) {
+      sendJson(res, 403, {
+        ok: false,
+        is_adult: false,
+        error: '청소년보호법 제2조에 따라 만 19세 미만은 이용할 수 없습니다.'
+      });
+      return;
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      is_adult: true,
+      method: 'portone_identity'
+    });
+  } catch {
+    sendJson(res, 502, { ok: false, error: '본인확인 검증 중 네트워크 오류가 발생했습니다.' });
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
@@ -1072,7 +1153,12 @@ const server = http.createServer(async (req, res) => {
         storage_engine: 'sqlite_wal',
         strict_youth_protection: STRICT_YOUTH_PROTECTION,
         contact_email: CONTACT_EMAIL,
-        affiliate_partners: AFFILIATE_PARTNERS
+        affiliate_partners: AFFILIATE_PARTNERS,
+        adult_auth: {
+          portone_enabled: Boolean(PORTONE_STORE_ID && PORTONE_CHANNEL_KEY && PORTONE_API_SECRET),
+          store_id: PORTONE_STORE_ID && PORTONE_API_SECRET ? PORTONE_STORE_ID : '',
+          channel_key: PORTONE_CHANNEL_KEY && PORTONE_API_SECRET ? PORTONE_CHANNEL_KEY : ''
+        }
       });
       return;
     }
@@ -1118,6 +1204,11 @@ const server = http.createServer(async (req, res) => {
 
     if (parsedUrl.pathname === '/api/detail') {
       await handleLiveDetail(parsedUrl, res);
+      return;
+    }
+
+    if (parsedUrl.pathname === '/api/age-verification') {
+      await handleAgeVerificationApi(req, res);
       return;
     }
 

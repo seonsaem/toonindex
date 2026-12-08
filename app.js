@@ -293,7 +293,8 @@
   } catch {
     sessionBlurAdult = true;
   }
-  const savedAgeVerified = safeReadStorage(STORAGE_KEYS.AGE_VERIFIED, false);
+  const adultAuth = window.TOONINDEX_ADULT_AUTH || null;
+  const savedAgeVerified = Boolean(adultAuth && adultAuth.isVerified());
   const savedBackupCode = safeReadStorage(STORAGE_KEYS.BACKUP_CODE, '');
 
   const state = {
@@ -302,13 +303,13 @@
     selectedPlatform: 'ALL',
     multiPlatformOnly: false,
     selectedDay: 'ALL',
-    ageFilter: 'ALL',
+    ageFilter: savedAgeVerified ? 'ALL' : 'GENERAL',
     tagCategory: 'ALL',
     blurAdultCovers: Boolean(sessionBlurAdult),
     strictYouthProtection: false,
     contactEmail: 'support@toonindex.kr',
     affiliatePartners: { ridi: '', kyobo: '' },
-    ageVerified: Boolean(savedAgeVerified),
+    ageVerified: savedAgeVerified,
     backupCode: String(savedBackupCode || ''),
     selectedTagIds: new Set(),
     sortBy: 'popular',
@@ -353,7 +354,28 @@
   let pendingAgeAction = null;
   let tasteCurationRenderer = null;
 
+  function syncAgeFilterButtonsUi() {
+    document.querySelectorAll('#ageFilterGroup .age-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.age === state.ageFilter);
+    });
+  }
+
+  function showAgeVerifyError(message) {
+    const errEl = document.getElementById('ageVerifyErrorMsg');
+    if (!errEl) return;
+    if (!message) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+      return;
+    }
+    errEl.textContent = message;
+    errEl.classList.remove('hidden');
+  }
+
   function requireAdultAgeVerification(onApproved) {
+    if (adultAuth && !adultAuth.isVerified()) {
+      state.ageVerified = false;
+    }
     if (state.ageVerified) {
       onApproved();
       return;
@@ -361,9 +383,59 @@
     pendingAgeAction = onApproved;
     const modal = document.getElementById('ageVerifyModalBackdrop');
     if (modal) {
+      const birthInput = document.getElementById('adultBirthInput');
+      const agreeCheck = document.getElementById('adultLegalAgreeCheck');
+      const rememberCheck = document.getElementById('adultRemember24hCheck');
+      const portoneZone = document.getElementById('portoneVerifyZone');
+      const dobForm = document.getElementById('dobVerifyForm');
+
+      if (birthInput) birthInput.value = '';
+      if (agreeCheck) agreeCheck.checked = false;
+      if (rememberCheck) rememberCheck.checked = false;
+      showAgeVerifyError('');
+
+      const portoneReady = Boolean(adultAuth && adultAuth.isPortOneReady());
+      if (portoneZone) portoneZone.classList.toggle('hidden', !portoneReady);
+      if (dobForm) {
+        const providerCfg = adultAuth?.getConfig?.().provider;
+        dobForm.classList.toggle('hidden', portoneReady && providerCfg === 'PORTONE');
+      }
+
       modal.classList.remove('hidden');
       modal.setAttribute('aria-hidden', 'false');
+      if (birthInput && !portoneReady) {
+        setTimeout(() => birthInput.focus(), 40);
+      }
     }
+  }
+
+  function revokeAdultAgeVerification() {
+    if (adultAuth) adultAuth.clearVerification();
+    state.ageVerified = false;
+    state.blurAdultCovers = true;
+    state.ageFilter = 'GENERAL';
+    state.visibleCount = PAGE_SIZE;
+    if (state.rankingFilter === 'ADULT_TOP') {
+      state.rankingFilter = 'ALL';
+    }
+    try {
+      window.sessionStorage.setItem(STORAGE_KEYS.BLUR_ADULT, JSON.stringify(true));
+    } catch {
+      // ignore
+    }
+    if (state.currentModalWebtoonId !== null) {
+      const currentW = webtoonById.get(state.currentModalWebtoonId);
+      if (currentW && isAdultWebtoon(currentW)) {
+        closeDetailModal();
+      }
+    }
+    syncAgeFilterButtonsUi();
+    renderSpotlightBar();
+    renderTagFilterChips();
+    renderWebtoonGrid();
+    renderLibraryTab();
+    renderCurationTab();
+    showToast('성인 인증이 해제되어 일반 보호 모드로 전환되었습니다.');
   }
 
   function isAdultWebtoon(w) {
@@ -611,12 +683,15 @@
     if (!barEl) return;
 
     const multiWorks = db.webtoons.filter(
-      (w) => getPlatformsForWebtoon(w.id).length >= 2
+      (w) =>
+        getPlatformsForWebtoon(w.id).length >= 2 &&
+        (state.ageVerified || !isAdultWebtoon(w))
     );
     if (multiWorks.length === 0) {
       barEl.classList.add('hidden');
       return;
     }
+    barEl.classList.remove('hidden');
 
     const pick = multiWorks[0];
     const pfs = getPlatformsForWebtoon(pick.id);
@@ -642,14 +717,24 @@
     const adultCountTab = document.getElementById('adultCountTab');
     if (adultCountTab) {
       const adultTotal = db.webtoons.filter((w) => isAdultWebtoon(w)).length;
-      adultCountTab.textContent = `19+ (${adultTotal})`;
+      adultCountTab.textContent = state.ageVerified
+        ? `19+ (${adultTotal})`
+        : `🔒 19+ (${adultTotal})`;
     }
 
     const blurBtn = document.getElementById('adultBlurToggleBtn');
     if (blurBtn) {
+      blurBtn.classList.toggle('hidden', !state.ageVerified);
       blurBtn.classList.toggle('active', state.blurAdultCovers);
       blurBtn.textContent = state.blurAdultCovers ? '19+ 블러 ON' : '19+ 블러 OFF';
     }
+
+    const lockResetBtn = document.getElementById('adultLockResetBtn');
+    if (lockResetBtn) {
+      lockResetBtn.classList.toggle('hidden', !state.ageVerified);
+    }
+
+    syncAgeFilterButtonsUi();
 
     const visibleTags = db.tags.filter(
       (tag) => state.tagCategory === 'ALL' || tag.category === state.tagCategory
@@ -674,8 +759,9 @@
 
     return db.webtoons
       .filter((w) => {
+        const isAdult = isAdultWebtoon(w);
+        if (!state.ageVerified && isAdult) return false;
         if (needAge) {
-          const isAdult = isAdultWebtoon(w);
           if (state.ageFilter === 'GENERAL' && isAdult) return false;
           if (state.ageFilter === 'ADULT' && !isAdult) return false;
         }
@@ -847,6 +933,8 @@
   // ============================================================================
   function calculateTotalUnreadEpisodes() {
     return db.user_library.reduce((sum, item) => {
+      const w = webtoonById.get(item.webtoon_id);
+      if (!w || (!state.ageVerified && isAdultWebtoon(w))) return sum;
       const maxEp = getMaxLatestEpisode(item.webtoon_id);
       const unread = Math.max(0, maxEp - item.last_read_episode);
       return sum + unread;
@@ -876,15 +964,36 @@
     const statsContainer = document.getElementById('librarySummaryStats');
     const listContainer = document.getElementById('libraryListContainer');
 
-    const totalSaved = db.user_library.length;
-    const totalUnread = calculateTotalUnreadEpisodes();
+    const visibleLibraryBase = db.user_library.filter((item) => {
+      const w = webtoonById.get(item.webtoon_id);
+      if (!w) return false;
+      if (!state.ageVerified && isAdultWebtoon(w)) return false;
+      return true;
+    });
+    const hiddenAdultCount = db.user_library.length - visibleLibraryBase.length;
+
+    const totalSaved = visibleLibraryBase.length;
+    const totalUnread = visibleLibraryBase.reduce((sum, item) => {
+      const maxEp = getMaxLatestEpisode(item.webtoon_id);
+      return sum + Math.max(0, maxEp - item.last_read_episode);
+    }, 0);
 
     statsContainer.innerHTML = `
       <span>구독 <strong>${totalSaved}</strong>편</span>
       <span style="color: var(--accent);">미열람 <strong>${totalUnread}</strong>화</span>
     `;
 
-    const filteredLibrary = db.user_library.filter((item) => {
+    const hiddenAdultBannerHtml =
+      hiddenAdultCount > 0
+        ? `
+          <div class="library-adult-hidden-bar">
+            <span>성인 인증 후 표시되는 19+ 보관 작품 <strong>${hiddenAdultCount}편</strong>이 숨겨져 있습니다.</span>
+            <button type="button" class="step-btn" data-trigger-adult-verify="library" style="height: 26px; padding: 0 9px; flex-shrink: 0;">성인 인증</button>
+          </div>
+        `
+        : '';
+
+    const filteredLibrary = visibleLibraryBase.filter((item) => {
       const maxEp = getMaxLatestEpisode(item.webtoon_id);
       const unread = Math.max(0, maxEp - item.last_read_episode);
       if (state.libraryFilter === 'UNREAD') return unread > 0;
@@ -894,6 +1003,7 @@
 
     if (filteredLibrary.length === 0) {
       listContainer.innerHTML = `
+        ${hiddenAdultBannerHtml}
         <div style="grid-column: 1 / -1; padding: 48px 20px; text-align: center; border: 1px solid var(--border-line); border-radius: var(--radius-frame); background: var(--bg-surface);">
           <p style="font-size: 14.5px; color: var(--text-sub);">
             ${totalSaved === 0 ? '등록된 작품이 없습니다.' : '해당 조건의 구독 작품이 없습니다.'}
@@ -903,7 +1013,9 @@
       return;
     }
 
-    listContainer.innerHTML = filteredLibrary
+    listContainer.innerHTML =
+      hiddenAdultBannerHtml +
+      filteredLibrary
       .map((item) => {
         const w = webtoonById.get(item.webtoon_id);
         if (!w) return '';
@@ -1034,7 +1146,11 @@
     );
 
     const recommendations = db.webtoons
-      .filter((w) => !subscribedIds.has(w.id))
+      .filter((w) => {
+        if (subscribedIds.has(w.id)) return false;
+        if (!state.ageVerified && isAdultWebtoon(w)) return false;
+        return true;
+      })
       .map((w) => {
         const wTags = getTagsForWebtoon(w.id);
         let matchScore = 0;
@@ -1078,9 +1194,11 @@
 
       const rankedList = db.webtoons
         .filter((w) => {
+          const isAdult = isAdultWebtoon(w);
+          if (!state.ageVerified && isAdult) return false;
           const pfs = getPlatformsForWebtoon(w.id);
           const tags = getTagsForWebtoon(w.id);
-          if (state.rankingFilter === 'ADULT_TOP') return isAdultWebtoon(w);
+          if (state.rankingFilter === 'ADULT_TOP') return isAdult;
           if (state.rankingFilter === 'MULTI') return pfs.length >= 2;
           if (state.rankingFilter.startsWith('PF_')) {
             const pfCode = state.rankingFilter.replace('PF_', '');
@@ -1254,6 +1372,7 @@
         .map((r) => {
           const w = webtoonById.get(r.webtoon_id);
           if (!w) return '';
+          if (!state.ageVerified && isAdultWebtoon(w)) return '';
           const pfs = getPlatformsForWebtoon(w.id)
             .map((p) => PLATFORM_META[p.platform].shortName)
             .join('·');
@@ -1409,10 +1528,14 @@
   }
 
   function openDetailModal(webtoonId) {
-    const isNewOpen = state.currentModalWebtoonId !== webtoonId;
-    state.currentModalWebtoonId = webtoonId;
     const w = webtoonById.get(webtoonId);
     if (!w) return;
+    if (isAdultWebtoon(w) && !state.ageVerified) {
+      requireAdultAgeVerification(() => openDetailModal(webtoonId));
+      return;
+    }
+    const isNewOpen = state.currentModalWebtoonId !== webtoonId;
+    state.currentModalWebtoonId = webtoonId;
 
     if (isNewOpen) {
       window.TOONINDEX_ANALYTICS?.track('webtoon_detail_open', {
@@ -1960,7 +2083,7 @@
     state.selectedPlatform = 'ALL';
     state.multiPlatformOnly = false;
     state.selectedDay = 'ALL';
-    state.ageFilter = 'ALL';
+    state.ageFilter = state.ageVerified ? 'ALL' : 'GENERAL';
     state.tagCategory = 'ALL';
     state.selectedTagIds.clear();
     state.visibleCount = PAGE_SIZE;
@@ -1975,9 +2098,7 @@
     document.querySelectorAll('#dayFilterGroup .day-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.day === 'ALL');
     });
-    document.querySelectorAll('#ageFilterGroup .age-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.age === 'ALL');
-    });
+    syncAgeFilterButtonsUi();
     document.querySelectorAll('#tagCategoryGroup .cat-mini-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tagCat === 'ALL');
     });
@@ -2150,12 +2271,10 @@
         const applyAgeFilter = () => {
           state.ageFilter = targetAge;
           state.visibleCount = PAGE_SIZE;
-          ageFilterGroup
-            .querySelectorAll('.age-tab')
-            .forEach((b) => b.classList.toggle('active', b === btn));
+          syncAgeFilterButtonsUi();
           renderWebtoonGrid();
         };
-        if (targetAge === 'ADULT') {
+        if (targetAge === 'ADULT' || targetAge === 'ALL') {
           requireAdultAgeVerification(applyAgeFilter);
         } else {
           applyAgeFilter();
@@ -2218,29 +2337,126 @@
       });
     }
 
-    const ageVerifyApproveBtn = document.getElementById('ageVerifyApproveBtn');
+    const adultLockResetBtn = document.getElementById('adultLockResetBtn');
+    if (adultLockResetBtn) {
+      adultLockResetBtn.addEventListener('click', () => {
+        revokeAdultAgeVerification();
+      });
+    }
+
+    const dobVerifyForm = document.getElementById('dobVerifyForm');
+    const portoneVerifyBtn = document.getElementById('portoneVerifyBtn');
     const ageVerifyCancelBtn = document.getElementById('ageVerifyCancelBtn');
     const ageVerifyModal = document.getElementById('ageVerifyModalBackdrop');
+    const adultBirthInput = document.getElementById('adultBirthInput');
+
+    if (adultBirthInput) {
+      adultBirthInput.addEventListener('input', () => {
+        const digitsOnly = adultBirthInput.value.replace(/\D/g, '').slice(0, 8);
+        if (adultBirthInput.value !== digitsOnly) {
+          adultBirthInput.value = digitsOnly;
+        }
+        showAgeVerifyError('');
+      });
+    }
+
     const closeAgeVerifyModal = () => {
       pendingAgeAction = null;
+      showAgeVerifyError('');
       if (ageVerifyModal) {
         ageVerifyModal.classList.add('hidden');
         ageVerifyModal.setAttribute('aria-hidden', 'true');
       }
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const deepId = Number(params.get('webtoon'));
+        const deepW = deepId ? webtoonById.get(deepId) : null;
+        if (deepW && isAdultWebtoon(deepW) && !state.ageVerified) {
+          params.delete('webtoon');
+          const nextSearch = params.toString();
+          const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+          window.history.replaceState(null, '', nextUrl);
+        }
+      } catch {
+        // ignore URL cleanup error
+      }
     };
-    if (ageVerifyApproveBtn && ageVerifyModal) {
-      ageVerifyApproveBtn.addEventListener('click', () => {
-        state.ageVerified = true;
-        safeWriteStorage(STORAGE_KEYS.AGE_VERIFIED, true);
+
+    const completeAdultVerificationUi = (method) => {
+      state.ageVerified = true;
+      if (ageVerifyModal) {
         ageVerifyModal.classList.add('hidden');
         ageVerifyModal.setAttribute('aria-hidden', 'true');
-        if (typeof pendingAgeAction === 'function') {
-          const fn = pendingAgeAction;
-          pendingAgeAction = null;
-          fn();
+      }
+      window.TOONINDEX_ANALYTICS?.track('adult_age_verified', { method });
+      renderSpotlightBar();
+      renderTagFilterChips();
+      renderWebtoonGrid();
+      renderLibraryTab();
+      renderCurationTab();
+      if (typeof pendingAgeAction === 'function') {
+        const fn = pendingAgeAction;
+        pendingAgeAction = null;
+        fn();
+      }
+      showToast('성인 연령 확인이 완료되었습니다. (표지 안심 블러 기본 ON)');
+    };
+
+    if (dobVerifyForm && ageVerifyModal) {
+      dobVerifyForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const rawDob = (document.getElementById('adultBirthInput')?.value || '').trim();
+        const agreed = Boolean(document.getElementById('adultLegalAgreeCheck')?.checked);
+        const remember24h = Boolean(
+          document.getElementById('adultRemember24hCheck')?.checked
+        );
+
+        const validation = adultAuth
+          ? adultAuth.validateBirthDate(rawDob)
+          : { ok: false, reason: '연령 검증 모듈을 불러오지 못했습니다.' };
+        if (!validation.ok) {
+          showAgeVerifyError(validation.reason);
+          return;
         }
+        if (!agreed) {
+          showAgeVerifyError('청소년보호법 성인 확인 필수 동의 항목에 체크해 주세요.');
+          return;
+        }
+
+        adultAuth.markVerified({ method: 'dob_gate', remember24h });
+        completeAdultVerificationUi('dob_gate');
       });
     }
+
+    if (portoneVerifyBtn && ageVerifyModal) {
+      portoneVerifyBtn.addEventListener('click', async () => {
+        if (!adultAuth || !adultAuth.isPortOneReady()) {
+          showAgeVerifyError('실명 본인확인 채널이 아직 연결되지 않았습니다.');
+          return;
+        }
+        const remember24h = Boolean(
+          document.getElementById('adultRemember24hCheck')?.checked
+        );
+        portoneVerifyBtn.disabled = true;
+        const originalText = portoneVerifyBtn.textContent;
+        portoneVerifyBtn.textContent = '본인확인 창 여는 중...';
+        showAgeVerifyError('');
+
+        const outcome = await adultAuth.verifyWithPortOne({
+          remember24h,
+          apiOrigin: API_ORIGIN
+        });
+        portoneVerifyBtn.disabled = false;
+        portoneVerifyBtn.textContent = originalText;
+
+        if (!outcome.ok) {
+          showAgeVerifyError(outcome.error || '본인확인에 실패했습니다.');
+          return;
+        }
+        completeAdultVerificationUi('portone_identity');
+      });
+    }
+
     if (ageVerifyCancelBtn && ageVerifyModal) {
       ageVerifyCancelBtn.addEventListener('click', closeAgeVerifyModal);
     }
@@ -2438,6 +2654,9 @@
               kyobo: status.affiliate_partners.kyobo || ''
             };
           }
+          if (status.adult_auth && adultAuth) {
+            adultAuth.applyServerConfig(status.adult_auth);
+          }
           const statusEl = document.getElementById('serverSyncStatusText');
           if (statusEl && status.synced_at) {
             const dateStr = status.synced_at.slice(0, 16).replace('T', ' ');
@@ -2489,10 +2708,10 @@
         `,
         youth: `
           <h3 id="policyModalTitle">청소년보호 정책</h3>
-          <h4>1. 성인 이용가 메타데이터 보호 조치</h4>
-          <p>TOONINDEX는 청소년이 유해한 성인물 표지나 부적절한 정보에 무분별하게 노출되지 않도록 19세 이용가 작품 분류 시 기본 안심 블러(Blur) 필터를 적용하며, 검색엔진 사이트맵(sitemap.xml) 및 메신저 공유 미리보기 이미지에서 19세 이용가 표지를 자동 배제합니다.</p>
-          <h4>2. 공식 플랫폼 성인 본인인증 연계</h4>
-          <p>본 서비스에서는 어떠한 성인 웹툰 본문도 열람할 수 없으며, 외부 연재처 이동 시 각 플랫폼의 법정 성인 본인인증 절차를 통과해야만 열람이 가능합니다.</p>
+          <h4>1. 성인 콘텐츠 기본 격리 및 연령 인증</h4>
+          <p>TOONINDEX는 최초 접속 시 일반 연령 모드만 기본 표시하여 미인증 이용자에게 19세 이용가 웹툰의 목록·검색·추천·상세 정보를 전면 차단합니다. 19+ 메뉴 열람 시 청소년보호법 제2조(연 나이 19세 이상) 기준 연령 확인 및 기본 안심 블러(Blur) 필터를 적용하며, 검색엔진 사이트맵(sitemap.xml) 및 메신저 공유 미리보기에서 19세 이용가 작품을 자동 배제합니다.</p>
+          <h4>2. 공식 플랫폼 성인 본인인증 연계 및 개인정보 비저장</h4>
+          <p>본 서비스는 연령 확인에 입력된 생년월일이나 실명 정보를 서버에 저장하지 않으며, 어떠한 성인 웹툰 원문도 호스팅하지 않습니다. 실제 회차 감상 시 각 공식 플랫폼의 법정 성인 본인인증 절차를 통과해야만 열람이 가능합니다.</p>
           <h4>3. 청소년보호 관련 문의</h4>
           <p>이메일: <strong>${email}</strong></p>
         `
@@ -2826,6 +3045,16 @@
         return;
       }
 
+      const triggerAdultVerifyBtn = e.target.closest('[data-trigger-adult-verify]');
+      if (triggerAdultVerifyBtn) {
+        requireAdultAgeVerification(() => {
+          renderLibraryTab();
+          renderWebtoonGrid();
+          renderCurationTab();
+        });
+        return;
+      }
+
       const policyBtn = e.target.closest('[data-open-policy]');
       if (policyBtn) {
         openPolicyModal(policyBtn.dataset.openPolicy);
@@ -2900,6 +3129,8 @@
     getUserLibrary: () => db.user_library,
     getAllWebtoons: () => db.webtoons,
     isAgeVerified: () => Boolean(state.ageVerified),
+    requireAdultAgeVerification,
+    revokeAdultAgeVerification,
     isAdultWebtoon,
     getPlatformsForWebtoon,
     getCoverSrc,

@@ -35,7 +35,8 @@
       kakao: 'completeRegistration'
     },
     taste_receipt_shared: { ga4: 'share', meta: 'Share' },
-    official_outlink_click: { ga4: 'click', meta: 'InitiateCheckout' }
+    official_outlink_click: { ga4: 'click', meta: 'InitiateCheckout' },
+    adult_age_verified: { ga4: 'unlock_achievement', meta: 'CompleteRegistration' }
   };
 
   const HUD_EVENTS = [
