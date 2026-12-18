@@ -2148,6 +2148,16 @@
           showToast(`공유 링크에서 서재(${db.user_library.length}편)가 동기화되었습니다.`);
         }
       }
+      const qParam = (params.get('q') || params.get('search') || '').trim();
+      if (qParam) {
+        state.searchQuery = qParam;
+        state.visibleCount = PAGE_SIZE;
+        const searchEl = document.getElementById('searchInput');
+        const clearEl = document.getElementById('clearSearchBtn');
+        if (searchEl) searchEl.value = qParam;
+        if (clearEl) clearEl.classList.remove('hidden');
+        renderWebtoonGrid();
+      }
       const deepWebtoonId = Number(params.get('webtoon'));
       if (deepWebtoonId && webtoonById.has(deepWebtoonId)) {
         openDetailModal(deepWebtoonId);
@@ -2846,7 +2856,17 @@
     window.addEventListener('popstate', () => {
       try {
         const params = new URLSearchParams(window.location.search);
-        const deepWebtoonId = Number(params.get('webtoon'));
+        const qParam = (params.get('q') || params.get('search') || '').trim();
+      if (qParam) {
+        state.searchQuery = qParam;
+        state.visibleCount = PAGE_SIZE;
+        const searchEl = document.getElementById('searchInput');
+        const clearEl = document.getElementById('clearSearchBtn');
+        if (searchEl) searchEl.value = qParam;
+        if (clearEl) clearEl.classList.remove('hidden');
+        renderWebtoonGrid();
+      }
+      const deepWebtoonId = Number(params.get('webtoon'));
         if (!deepWebtoonId && state.currentModalWebtoonId !== null) {
           closeDetailModal(true);
         } else if (deepWebtoonId && webtoonById.has(deepWebtoonId)) {

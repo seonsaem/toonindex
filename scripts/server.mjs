@@ -52,7 +52,8 @@ const PUBLIC_STATIC_FILES = new Set([
   '/icon-512.png',
   '/og-cover.png',
   '/robots.txt',
-  '/sitemap.xml'
+  '/sitemap.xml',
+  '/rss.xml'
 ]);
 
 const ALLOWED_COVER_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.svg']);

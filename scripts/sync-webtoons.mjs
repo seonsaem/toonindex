@@ -3560,10 +3560,50 @@ async function writeStaticSeoFiles(webtoons) {
   const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`;
   const robotsTxt = `User-agent: *\nAllow: /\nSitemap: ${siteOrigin}/sitemap.xml\n`;
 
+  const rfc822Now = new Date().toUTCString();
+  const topRssWorks = [...safeWebtoons]
+    .sort((a, b) => (b.popularity_score || 0) - (a.popularity_score || 0))
+    .slice(0, 50);
+
+  const rssItems = topRssWorks.map((w) => {
+    const itemLink = `${siteOrigin}/?webtoon=${encodeURIComponent(w.id)}`;
+    const descParts = [
+      w.author_story ? `작가: ${w.author_story}` : '',
+      w.avg_rating ? `평점: ★ ${Number(w.avg_rating).toFixed(2)}` : '',
+      w.summary || `${w.title} 공식 웹툰 연재처 및 태그 정보`
+    ].filter(Boolean);
+    return [
+      '    <item>',
+      `      <title>${escapeXml(w.title)}</title>`,
+      `      <link>${escapeXml(itemLink)}</link>`,
+      `      <guid isPermaLink="true">${escapeXml(itemLink)}</guid>`,
+      `      <description>${escapeXml(descParts.join(' · '))}</description>`,
+      `      <pubDate>${rfc822Now}</pubDate>`,
+      '    </item>'
+    ].join('\n');
+  });
+
+  const rssXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
+    '  <channel>',
+    '    <title>TOONINDEX - 9대 웹툰 플랫폼 통합 태그 검색</title>',
+    `    <link>${escapeXml(siteOrigin)}/</link>`,
+    `    <description>네이버웹툰·카카오페이지·카카오웹툰·리디·레진·봄툰·미스터블루·투믹스·탑툰 인기 웹툰 메타데이터 및 16개 표준 태그 검색 피드</description>`,
+    '    <language>ko</language>',
+    `    <lastBuildDate>${rfc822Now}</lastBuildDate>`,
+    `    <atom:link href="${escapeXml(siteOrigin)}/rss.xml" rel="self" type="application/rss+xml" />`,
+    ...rssItems,
+    '  </channel>',
+    '</rss>',
+    ''
+  ].join('\n');
+
   await fs.writeFile(path.join(PROJECT_ROOT, 'sitemap.xml'), sitemapXml, 'utf8');
   await fs.writeFile(path.join(PROJECT_ROOT, 'robots.txt'), robotsTxt, 'utf8');
+  await fs.writeFile(path.join(PROJECT_ROOT, 'rss.xml'), rssXml, 'utf8');
   console.log(
-    `[SEO 파일 생성] sitemap.xml (${urls.length}개 URL) 및 robots.txt 저장 완료`
+    `[SEO 파일 생성] sitemap.xml (${urls.length}개 URL), rss.xml (${topRssWorks.length}건), robots.txt 저장 완료`
   );
 }
 
